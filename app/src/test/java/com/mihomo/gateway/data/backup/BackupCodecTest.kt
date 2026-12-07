@@ -44,6 +44,7 @@ class BackupCodecTest {
             subscriptions = "[]",
             activeSubId = "sub-1",
             devicePolicies = "[]",
+            domainPolicies = "[{\"id\":\"d1\"}]",
             nodeTags = "[]",
             conditionTemplates = "[]",
             policyIntervalSec = 120,
@@ -75,6 +76,7 @@ class BackupCodecTest {
         assertEquals("[\"a\"]", s.favoriteNodes)
         assertEquals("sub-1", s.activeSubId)
         assertEquals("[]", s.devicePolicies)
+        assertEquals("[{\"id\":\"d1\"}]", s.domainPolicies)
         assertEquals("[]", s.nodeTags)
         assertEquals("[]", s.conditionTemplates)
         assertEquals(120, s.policyIntervalSec)
