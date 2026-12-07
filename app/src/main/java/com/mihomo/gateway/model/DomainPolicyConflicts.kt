@@ -16,6 +16,15 @@ object DomainPolicyConflicts {
         val enabled = policies.filter { it.enabled }
         val messages = linkedSetOf<String>()
 
+        enabled.forEach { policy ->
+            policy.patterns
+                .groupBy { it.kind.wire to it.value.trim().trimStart('.').lowercase() }
+                .filterValues { it.size > 1 }
+                .values.forEach { list ->
+                    messages += "${policy.displayName}：同一策略内重复域名 ${list.first().value}"
+                }
+        }
+
         enabled.forEachIndexed { i, a ->
             enabled.drop(i + 1).forEach { b ->
                 a.patterns.forEach { pa ->

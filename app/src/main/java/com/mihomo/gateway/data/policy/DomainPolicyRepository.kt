@@ -6,17 +6,16 @@ import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeInfo
+import com.mihomo.gateway.data.config.ConfigWriteLock
 import com.mihomo.gateway.data.config.DomainPolicyConfig
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.tags.NodeTagRepository
-import com.mihomo.gateway.model.DeviceSelector
 import com.mihomo.gateway.model.DomainPolicy
 import com.mihomo.gateway.model.DomainPolicyCodec
 import com.mihomo.gateway.model.DomainTargetMode
 import com.mihomo.gateway.model.NodeTag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -24,6 +23,50 @@ import java.io.File
 /** 供订阅安装流程调用：只改 config，不触发重载。 */
 interface DomainPolicyApplier {
     suspend fun applyToConfig(): Result<Unit>
+}
+
+/** 这些是 mihomo 的子规则控制关键字/内置组，不适合作为普通设备目标。 */
+internal val HIDDEN_DOMAIN_TARGETS = setOf("COMPATIBLE", "PASS", "PASS-RULE", "REJECT-DROP")
+
+private fun normalizeTarget(raw: String): String = when (raw.trim().lowercase()) {
+    "direct" -> "DIRECT"
+    "reject" -> "REJECT"
+    "global" -> "GLOBAL"
+    else -> raw.trim()
+}
+
+/** 保存前的纯校验，便于单元测试。 */
+internal fun validateDomainPolicy(policy: DomainPolicy): String? {
+    if (policy.patterns.isEmpty()) return "至少填写一个域名"
+    policy.patterns.forEach { pattern ->
+        val value = pattern.value
+        if (value.isBlank()) return "域名不能为空"
+        if (value.any { it.isWhitespace() }) return "域名不能包含空格：$value"
+        if (value.contains(',')) return "域名不能包含逗号：$value"
+        if (value.contains('*')) return "暂不支持通配符：$value"
+        if (value.contains('/') || value.contains("://")) return "只填写域名，不要带路径：$value"
+    }
+    if (policy.mode == DomainTargetMode.EXISTING) {
+        val target = policy.existingTarget.trim()
+        if (target.isBlank()) return "请选择目标"
+        if (target.startsWith("__")) return "不能选择内部策略组"
+        if (target in HIDDEN_DOMAIN_TARGETS) {
+            return "该目标不能用于域名策略：$target"
+        }
+        if (target.contains(',') || target.any { it.isISOControl() }) return "目标名称不合法"
+    }
+    return null
+}
+
+/** 保存时保持已有策略的位置，新策略追加到末尾。 */
+internal fun mergeDomainPolicies(current: List<DomainPolicy>, policy: DomainPolicy): List<DomainPolicy> {
+    val index = current.indexOfFirst { it.id == policy.id }
+    val next = if (index >= 0) {
+        current.toMutableList().also { it[index] = policy }
+    } else {
+        current + policy
+    }
+    return next.mapIndexed { i, item -> item.copy(order = i) }
 }
 
 /**
@@ -40,18 +83,23 @@ class DomainPolicyRepository(
     private val base: String = AppConfig.BASE_DIR
 ) : DomainPolicyApplier {
 
-    private val writeMutex = Mutex()
-
     suspend fun policies(): List<DomainPolicy> =
         DomainPolicyCodec.decode(settings.settings.first().domainPolicies)
             .sortedBy { it.order }
 
     suspend fun save(policy: DomainPolicy): Result<String> = withContext(Dispatchers.IO) {
+        val cleaned = policy.copy(
+            existingTarget = normalizeTarget(policy.existingTarget),
+            patterns = policy.patterns
+                .map { it.copy(value = it.value.trim().trimStart('.')) }
+                .distinctBy { it.kind.wire to it.value.lowercase() }
+        )
+        validateDomainPolicy(cleaned)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+
         val current = policies()
-        val next = current.filterNot { it.id == policy.id } + policy
-        val normalized = next.mapIndexed { index, item -> item.copy(order = index) }
-        settings.update { it.copy(domainPolicies = DomainPolicyCodec.encode(normalized)) }
-        apply().map { "已应用 ${policy.displayName}" }
+        val next = mergeDomainPolicies(current, cleaned)
+        settings.update { it.copy(domainPolicies = DomainPolicyCodec.encode(next)) }
+        apply().map { "已应用 ${cleaned.displayName}" }
     }
 
     suspend fun delete(id: String): Result<String> = withContext(Dispatchers.IO) {
@@ -101,25 +149,25 @@ class DomainPolicyRepository(
 
     /** 订阅安装流程使用：只写配置，不 reload。 */
     override suspend fun applyToConfig(): Result<Unit> = withContext(Dispatchers.IO) {
-        writeMutex.withLock {
+        ConfigWriteLock.mutex.withLock {
             val original = shell.run("cat $base/config.yaml", 20_000).stdout
             if (original.isBlank()) return@withLock Result.failure(
                 IllegalStateException("配置文件为空")
             )
 
             val policies = policies().filter { it.enabled }
-            val allNodes = catalog.nodes()
-            val allTags = tagRepository.allTags(allNodes)
+            val allNodes = runCatching { catalog.nodes() }.getOrElse { emptyList() }
+            val allTags = runCatching { tagRepository.allTags(allNodes) }.getOrElse { emptyList() }
 
             val groupLines = mutableListOf<String>()
             val ruleLines = mutableListOf<String>()
 
             policies.forEach { policy ->
                 val target = resolveTarget(policy, allNodes, allTags) ?: return@forEach
+                val policyRules = policy.patterns.mapNotNull { it.toRule(target.name) }
+                if (policyRules.isEmpty()) return@forEach
                 if (target.groupLine != null) groupLines += target.groupLine
-                policy.patterns.forEach { pattern ->
-                    pattern.toRule(target.name)?.let { ruleLines += it }
-                }
+                ruleLines += policyRules
             }
 
             var text = DomainPolicyConfig.strip(original)
@@ -154,7 +202,7 @@ class DomainPolicyRepository(
         if (policy.patterns.none { it.value.isNotBlank() }) return null
         return when (policy.mode) {
             DomainTargetMode.EXISTING -> {
-                val name = policy.existingTarget.trim()
+                val name = normalizeTarget(policy.existingTarget)
                 if (name.isBlank() || name.startsWith("__")) null
                 else ResolvedTarget(name, null)
             }
@@ -164,6 +212,7 @@ class DomainPolicyRepository(
                 val fallback = if (policy.fallback.expr == null) emptyList() else
                     allNodes.filter { tagRepository.matches(allTags, policy.fallback.expr, it) }
                 val members = (primary + fallback).map { it.name }
+                    .filter { it.isNotBlank() }
                     .filterNot(::isInfoNode)
                     .distinct()
                 if (members.isEmpty()) return null
@@ -189,7 +238,8 @@ class DomainPolicyRepository(
             add("DIRECT")
             add("REJECT")
             proxies.filter {
-                it.name !in HIDDEN_TARGETS &&
+                it.name.isNotBlank() &&
+                    it.name !in HIDDEN_DOMAIN_TARGETS &&
                     !isInfoNode(it.name) &&
                     !it.name.startsWith("__dev_") &&
                     !it.name.startsWith("__dom_")
@@ -198,9 +248,6 @@ class DomainPolicyRepository(
     }
 
     private companion object {
-        /** 这些是 mihomo 的子规则控制关键字/内置组，不适合作为普通设备目标。 */
-        val HIDDEN_TARGETS = setOf("COMPATIBLE", "PASS", "PASS-RULE", "REJECT-DROP")
-
         /** 订阅里附带的流量/到期提示不是真实节点。 */
         fun isInfoNode(name: String): Boolean =
             name.startsWith("剩余流量") || name.startsWith("套餐到期")

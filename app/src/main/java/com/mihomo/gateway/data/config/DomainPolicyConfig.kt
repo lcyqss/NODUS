@@ -1,7 +1,5 @@
 package com.mihomo.gateway.data.config
 
-import com.mihomo.gateway.data.repo.RuleRepository
-
 /**
  * 域名策略在 config.yaml 中的文本块：
  * - 一条 SUB-RULE 规则（普通设备入口）

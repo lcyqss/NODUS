@@ -9,6 +9,7 @@ import com.mihomo.gateway.data.catalog.DeviceTarget
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeInfo
 import com.mihomo.gateway.data.config.DevicePolicyConfig
+import com.mihomo.gateway.data.config.ConfigWriteLock
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.model.NodeTag
@@ -257,7 +258,10 @@ class DevicePolicyRepositoryImpl(
         appliedIps = null
     }
 
-    override suspend fun applyToConfig(): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun applyToConfig(): Result<Unit> =
+        ConfigWriteLock.mutex.withLock { applyToConfigLocked() }
+
+    private suspend fun applyToConfigLocked(): Result<Unit> = withContext(Dispatchers.IO) {
         // 任何一次写入失败/中途退出都让已应用映射失效，下次 sync 会重试
         appliedIps = null
         val original = shell.run("cat $base/config.yaml 2>/dev/null").stdout

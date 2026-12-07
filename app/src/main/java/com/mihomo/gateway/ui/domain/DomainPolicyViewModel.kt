@@ -62,7 +62,12 @@ class DomainPolicyViewModel : ViewModel() {
 
     fun matchNodes(expr: TagExpr?): List<NodeInfo> {
         val s = _state.value
-        return s.nodes.filter { tags.matches(s.tags, expr, it) }
+        return s.nodes.filter {
+            it.name.isNotBlank() &&
+                !it.name.startsWith("剩余流量") &&
+                !it.name.startsWith("套餐到期") &&
+                tags.matches(s.tags, expr, it)
+        }
     }
 
     fun save(policy: DomainPolicy) {
@@ -90,12 +95,24 @@ class DomainPolicyViewModel : ViewModel() {
 
     fun setEnabled(policy: DomainPolicy, enabled: Boolean) {
         viewModelScope.launch {
-            repo.setEnabled(policy.id, enabled)
+            _state.value = _state.value.copy(busy = true)
+            val result = repo.setEnabled(policy.id, enabled)
+            _state.value = _state.value.copy(
+                busy = false,
+                message = result.fold({ it }, { it.message })
+            )
         }
     }
 
     fun move(policy: DomainPolicy, up: Boolean) {
-        viewModelScope.launch { repo.move(policy.id, up) }
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true)
+            val result = repo.move(policy.id, up)
+            _state.value = _state.value.copy(
+                busy = false,
+                message = result.fold({ it }, { it.message })
+            )
+        }
     }
 
     fun clearMessage() {

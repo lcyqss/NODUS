@@ -34,8 +34,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +67,14 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     var editingIsNew by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<DomainPolicy?>(null) }
     val conflicts = remember(state.policies) { DomainPolicyConflicts.find(state.policies) }
+
+    LaunchedEffect(Unit) { vm.refresh() }
+    LaunchedEffect(state.message) {
+        if (state.message != null) {
+            kotlinx.coroutines.delay(4000)
+            vm.clearMessage()
+        }
+    }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Row(
@@ -152,19 +162,21 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     }
 
     editing?.let { policy ->
-        DomainPolicyEditor(
-            initial = policy,
-            isNew = editingIsNew,
-            targets = state.targets,
-            tags = state.tags,
-            matchNodes = vm::matchNodes,
-            busy = state.busy,
-            onSave = {
-                vm.save(it)
-                editing = null
-            },
-            onDismiss = { editing = null }
-        )
+        key(policy.id) {
+            DomainPolicyEditor(
+                initial = policy,
+                isNew = editingIsNew,
+                targets = state.targets,
+                tags = state.tags,
+                matchNodes = vm::matchNodes,
+                busy = state.busy,
+                onSave = {
+                    vm.save(it)
+                    editing = null
+                },
+                onDismiss = { editing = null }
+            )
+        }
     }
 
     confirmDelete?.let { policy ->
@@ -300,6 +312,13 @@ private fun DomainPolicyListCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
+        if (policy.mode == DomainTargetMode.SELECTOR && primaryCount + fallbackCount == 0) {
+            Text(
+                "没有匹配节点，策略不会生效",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
         Spacer(Modifier.height(2.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             SmallAction("上移", onClick = onMoveUp)
@@ -475,6 +494,16 @@ private fun DomainPolicyEditor(
                             .filter { it.value.isNotBlank() }
                         if (cleaned.isEmpty()) {
                             error = "至少填写一个域名"
+                            return@TextButton
+                        }
+                        val invalid = cleaned.firstOrNull {
+                            it.value.any(Char::isWhitespace) ||
+                                it.value.contains(',') ||
+                                it.value.contains('*') ||
+                                it.value.contains('/')
+                        }
+                        if (invalid != null) {
+                            error = "域名格式不正确：${invalid.value}"
                             return@TextButton
                         }
                         if (mode == DomainTargetMode.EXISTING && existingTarget.isBlank()) {

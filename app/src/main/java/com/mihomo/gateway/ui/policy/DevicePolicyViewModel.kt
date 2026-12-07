@@ -153,6 +153,7 @@ class DevicePolicyViewModel(
                 .onSuccess {
                     _tags.value = repo.tags()
                     _message.value = "标签已保存"
+                    runCatching { AppContainer.domainPolicies.apply() }
                 }
                 .onFailure { _message.value = "标签保存失败: ${it.message}" }
         }
@@ -163,6 +164,7 @@ class DevicePolicyViewModel(
             tagRepo.delete(id)
             _tags.value = repo.tags()
             _message.value = "标签已删除"
+            runCatching { AppContainer.domainPolicies.apply() }
         }
     }
 
@@ -172,6 +174,7 @@ class DevicePolicyViewModel(
                 .onSuccess {
                     _tags.value = repo.tags()
                     _message.value = "已恢复默认地区标签"
+                    runCatching { AppContainer.domainPolicies.apply() }
                 }
                 .onFailure { _message.value = "恢复失败: ${it.message}" }
         }

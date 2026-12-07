@@ -71,6 +71,9 @@ class GatewayService : Service() {
             }.getOrDefault(true)
 
             if (desired) {
+                // 启动前把域名策略写回配置，避免配置被外部回滚后策略静默失效
+                runCatching { AppContainer.domainPolicies.applyToConfig() }
+                    .onFailure { Log.w(TAG, "apply domain policy failed: ${it.message}") }
                 val started = AppContainer.gateway.start()
                 if (started.isFailure && installed) {
                     val previous = AppContainer.core.previousVersion()

@@ -41,6 +41,19 @@ class DomainPolicyConflictsTest {
     }
 
     @Test
+    fun `duplicate inside one policy is reported`() {
+        val list = listOf(
+            policy(
+                "a",
+                DomainPattern(DomainMatchKind.SUFFIX, "example.com"),
+                DomainPattern(DomainMatchKind.SUFFIX, "example.com")
+            )
+        )
+        val conflicts = DomainPolicyConflicts.find(list)
+        assertTrue(conflicts.any { it.contains("同一策略内重复域名") })
+    }
+
+    @Test
     fun `disabled policies are ignored`() {
         val list = listOf(
             policy("a", DomainPattern(DomainMatchKind.SUFFIX, "example.com")),

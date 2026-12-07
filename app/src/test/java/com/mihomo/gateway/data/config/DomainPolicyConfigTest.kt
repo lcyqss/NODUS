@@ -45,6 +45,22 @@ class DomainPolicyConfigTest {
     }
 
     @Test
+    fun `domain block coexists with device sub rules`() {
+        val withDevice = base + "\nsub-rules:\n  devrule_x:\n    - 'DOMAIN-SUFFIX,corp.example,DIRECT'\n"
+        var text = DomainPolicyConfig.injectSubRules(
+            withDevice,
+            listOf("DOMAIN-SUFFIX,openai.com,__dom_x")
+        )
+        text = DomainPolicyConfig.injectRule(text)
+        assertTrue(text.contains("devrule_x"))
+        assertTrue(text.contains("domain_policy"))
+
+        val stripped = DomainPolicyConfig.strip(text)
+        assertTrue(stripped.contains("devrule_x"))
+        assertTrue(!stripped.contains("domain_policy"))
+    }
+
+    @Test
     fun `codec roundtrip`() {
         val policy = DomainPolicy(
             id = "11111111-2222-3333-4444-555555555555",
