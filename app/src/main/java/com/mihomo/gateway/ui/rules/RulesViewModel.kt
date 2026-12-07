@@ -82,7 +82,9 @@ class RulesViewModel(
             val targets = buildList {
                 add("DIRECT")
                 add("REJECT")
-                proxies.filter { it.isGroup }.forEach { add(it.name) }
+                // __dev_* 是设备策略生成的内部出口组（根组 / 优先 / 回落），
+                // 按设备 MAC 生效，不应该出现在域名规则的“目标策略”里。
+                proxies.filter { it.isGroup && !it.name.startsWith("__dev_") }.forEach { add(it.name) }
                 proxies.filter { !it.isGroup }.take(80).forEach { add(it.name) }
             }.distinct()
             val mode = api.configs().getOrNull()?.mode ?: "rule"
