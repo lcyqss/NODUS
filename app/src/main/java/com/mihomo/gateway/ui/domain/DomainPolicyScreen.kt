@@ -1,6 +1,9 @@
 package com.mihomo.gateway.ui.domain
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,7 +14,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -35,6 +41,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,9 +73,13 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text("域名策略", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CountChip("${state.policies.size} 条策略")
+                    CountChip("${state.policies.count { it.enabled }} 条启用", highlighted = true)
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "只对普通设备生效；设备策略设备不受影响。运行模式为“规则”时生效。",
+                    "按域名选择节点/条件，仅普通设备生效",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -118,40 +130,24 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
         }
 
         state.policies.forEach { policy ->
-            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                policy.displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                "${policy.patterns.size} 个域名 · ${targetSummary(policy)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Switch(
-                            checked = policy.enabled,
-                            onCheckedChange = { vm.setEnabled(policy, it) }
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { vm.move(policy, true) }) { Text("上移") }
-                        TextButton(onClick = { vm.move(policy, false) }) { Text("下移") }
-                        TextButton(onClick = {
-                            editingIsNew = false
-                            editing = policy
-                        }) { Text("编辑") }
-                        TextButton(onClick = { confirmDelete = policy }) { Text("删除") }
-                    }
-                }
-            }
+            val primaryCount = vm.matchNodes(policy.primary.expr).size
+            val fallbackCount = if (policy.fallback.expr == null) 0
+            else vm.matchNodes(policy.fallback.expr).size
+            DomainPolicyListCard(
+                policy = policy,
+                tags = state.tags,
+                primaryCount = primaryCount,
+                fallbackCount = fallbackCount,
+                onToggle = { vm.setEnabled(policy, it) },
+                onClick = {
+                    editingIsNew = false
+                    editing = policy
+                },
+                onMoveUp = { vm.move(policy, true) },
+                onMoveDown = { vm.move(policy, false) },
+                onDelete = { confirmDelete = policy }
+            )
+            Spacer(Modifier.height(8.dp))
         }
     }
 
@@ -189,13 +185,143 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     }
 }
 
-private fun targetSummary(policy: DomainPolicy): String = when (policy.mode) {
+private fun domainSummary(policy: DomainPolicy): String {
+    if (policy.patterns.isEmpty()) return "未配置域名"
+    val values = policy.patterns.take(2).joinToString("、") { it.value }
+    return if (policy.patterns.size <= 2) values
+    else "$values 等 ${policy.patterns.size} 个"
+}
+
+private fun targetSummary(
+    policy: DomainPolicy,
+    tags: List<NodeTag>,
+    primaryCount: Int,
+    fallbackCount: Int
+): String = when (policy.mode) {
     DomainTargetMode.EXISTING -> "目标 ${policy.existingTarget}"
     DomainTargetMode.SELECTOR -> {
-        val p = if (policy.primary.expr == null) "全部节点" else "条件选择"
-        val f = if (policy.fallback.expr == null) "无回落" else "条件回落"
-        "$p / $f"
+        val primary = if (policy.primary.expr == null) "全部节点"
+        else selectorLabel(policy.primary.expr, tags)
+        val fallback = if (policy.fallback.expr == null) "无回落"
+        else selectorLabel(policy.fallback.expr, tags)
+        "$primary（$primaryCount） → $fallback（$fallbackCount）"
     }
+}
+
+private fun selectorLabel(expr: TagExpr?, tags: List<NodeTag>): String = when (expr) {
+    null -> "全部节点"
+    is TagExpr.Ref -> tags.firstOrNull { it.id == expr.tagId }?.name ?: "已删除标签"
+    is TagExpr.And -> expr.items.joinToString(" 且 ") { selectorLabel(it, tags) }
+    is TagExpr.Or -> expr.items.joinToString(" 或 ") { selectorLabel(it, tags) }
+    is TagExpr.Not -> "非 " + selectorLabel(expr.item, tags)
+}
+
+@Composable
+private fun CountChip(text: String, highlighted: Boolean = false) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (highlighted) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                else MaterialTheme.colorScheme.surfaceVariant
+            )
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    )
+}
+
+@Composable
+private fun DomainPolicyListCard(
+    policy: DomainPolicy,
+    tags: List<NodeTag>,
+    primaryCount: Int,
+    fallbackCount: Int,
+    onToggle: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (policy.enabled) 1f else 0.55f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (policy.enabled) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outline
+                    )
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                policy.displayName,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!policy.enabled) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "已停用",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Switch(checked = policy.enabled, onCheckedChange = onToggle)
+            Spacer(Modifier.width(4.dp))
+            Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.outline)
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            domainSummary(policy),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            targetSummary(policy, tags, primaryCount, fallbackCount),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(2.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SmallAction("上移", onClick = onMoveUp)
+            SmallAction("下移", onClick = onMoveDown)
+            Spacer(Modifier.weight(1f))
+            SmallAction("删除", onClick = onDelete, error = true)
+        }
+    }
+}
+
+@Composable
+private fun SmallAction(text: String, error: Boolean = false, onClick: () -> Unit) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = if (error) MaterialTheme.colorScheme.error
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+    )
 }
 
 @Composable
