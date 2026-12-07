@@ -3,19 +3,27 @@ package com.mihomo.gateway.ui.domain
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,12 +35,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mihomo.gateway.model.DomainMatchKind
 import com.mihomo.gateway.model.DomainPattern
 import com.mihomo.gateway.model.DomainPolicy
+import com.mihomo.gateway.model.DomainPolicyConflicts
 import com.mihomo.gateway.model.DomainTargetMode
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
@@ -42,7 +54,9 @@ import com.mihomo.gateway.ui.policy.ConditionSection
 fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     val state by vm.state.collectAsState()
     var editing by remember { mutableStateOf<DomainPolicy?>(null) }
+    var editingIsNew by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<DomainPolicy?>(null) }
+    val conflicts = remember(state.policies) { DomainPolicyConflicts.find(state.policies) }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Row(
@@ -58,11 +72,36 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            TextButton(onClick = { editing = vm.newPolicy() }) { Text("添加") }
+            TextButton(onClick = {
+                editingIsNew = true
+                editing = vm.newPolicy()
+            }) { Text("添加") }
         }
 
         state.message?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+
+        if (conflicts.isNotEmpty()) {
+            Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "域名重叠提示",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    conflicts.take(8).forEach {
+                        Text(it, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (conflicts.size > 8) {
+                        Text(
+                            "还有 ${conflicts.size - 8} 条重叠…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         }
 
         if (state.policies.isEmpty()) {
@@ -105,7 +144,10 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = { vm.move(policy, true) }) { Text("上移") }
                         TextButton(onClick = { vm.move(policy, false) }) { Text("下移") }
-                        TextButton(onClick = { editing = policy }) { Text("编辑") }
+                        TextButton(onClick = {
+                            editingIsNew = false
+                            editing = policy
+                        }) { Text("编辑") }
                         TextButton(onClick = { confirmDelete = policy }) { Text("删除") }
                     }
                 }
@@ -116,6 +158,7 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     editing?.let { policy ->
         DomainPolicyEditor(
             initial = policy,
+            isNew = editingIsNew,
             targets = state.targets,
             tags = state.tags,
             matchNodes = vm::matchNodes,
@@ -158,6 +201,7 @@ private fun targetSummary(policy: DomainPolicy): String = when (policy.mode) {
 @Composable
 private fun DomainPolicyEditor(
     initial: DomainPolicy,
+    isNew: Boolean,
     targets: List<String>,
     tags: List<NodeTag>,
     matchNodes: (TagExpr?) -> List<com.mihomo.gateway.data.catalog.NodeInfo>,
@@ -174,136 +218,163 @@ private fun DomainPolicyEditor(
     var showTargets by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial.name.isBlank()) "添加域名策略" else "编辑域名策略") },
-        text = {
-            Column(
-                Modifier
-                    .heightIn(max = 520.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("名称（可选）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.94f)
+                .imePadding()
+                .padding(horizontal = 10.dp, vertical = 20.dp),
+            shape = RoundedCornerShape(28.dp),
+            tonalElevation = 6.dp
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (isNew) "添加域名策略" else "编辑域名策略",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismiss) { Text("关闭") }
+                }
 
-                Text("域名", style = MaterialTheme.typography.labelLarge)
-                patterns.forEachIndexed { index, pattern ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        PatternKindChip(pattern.kind) { kind ->
-                            patterns = patterns.toMutableList().also {
-                                it[index] = it[index].copy(kind = kind)
-                            }
-                        }
-                        OutlinedTextField(
-                            value = pattern.value,
-                            onValueChange = { value ->
-                                patterns = patterns.toMutableList().also {
-                                    it[index] = it[index].copy(value = value)
-                                }
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SectionLabel("名称")
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        placeholder = { Text("可选，例如 流媒体", style = MaterialTheme.typography.bodyMedium) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    )
+
+                    SectionLabel("域名")
+                    patterns.forEachIndexed { index, pattern ->
+                        DomainPatternEditor(
+                            pattern = pattern,
+                            onChange = { updated ->
+                                patterns = patterns.toMutableList().also { it[index] = updated }
                             },
-                            placeholder = { Text("example.com") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            onDelete = {
+                                patterns = patterns.toMutableList().also { it.removeAt(index) }
+                            }
                         )
-                        TextButton(onClick = {
-                            patterns = patterns.toMutableList().also { it.removeAt(index) }
-                        }) { Text("删") }
                     }
-                }
-                TextButton(onClick = {
-                    patterns = patterns.toMutableList().also {
-                        it.add(DomainPattern(DomainMatchKind.SUFFIX, ""))
+                    TextButton(onClick = {
+                        patterns = patterns.toMutableList().also {
+                            it.add(DomainPattern(DomainMatchKind.SUFFIX, ""))
+                        }
+                    }) { Text("＋ 添加域名") }
+
+                    SectionLabel("目标")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = mode == DomainTargetMode.EXISTING,
+                            onClick = { mode = DomainTargetMode.EXISTING },
+                            label = { Text("现有策略组/节点") }
+                        )
+                        FilterChip(
+                            selected = mode == DomainTargetMode.SELECTOR,
+                            onClick = { mode = DomainTargetMode.SELECTOR },
+                            label = { Text("标签条件") }
+                        )
                     }
-                }) { Text("＋ 添加域名") }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = mode == DomainTargetMode.EXISTING,
-                        onClick = { mode = DomainTargetMode.EXISTING },
-                        label = { Text("现有策略组/节点") }
-                    )
-                    FilterChip(
-                        selected = mode == DomainTargetMode.SELECTOR,
-                        onClick = { mode = DomainTargetMode.SELECTOR },
-                        label = { Text("标签条件") }
-                    )
+                    if (mode == DomainTargetMode.EXISTING) {
+                        OutlinedButton(
+                            onClick = { showTargets = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("目标：$existingTarget") }
+                    } else {
+                        ConditionSection(
+                            title = "优先条件",
+                            initial = primary,
+                            tags = tags,
+                            matchCount = { matchNodes(it).size },
+                            matchNodes = { matchNodes(it) },
+                            templates = emptyList(),
+                            onSaveTemplate = { _, _ -> },
+                            onDeleteTemplate = { },
+                            onExprChange = { primary = it },
+                            onInvalidChange = { }
+                        )
+                        ConditionSection(
+                            title = "回落条件",
+                            initial = fallback,
+                            tags = tags,
+                            matchCount = { if (fallback == null) 0 else matchNodes(it).size },
+                            matchNodes = { if (fallback == null) emptyList() else matchNodes(it) },
+                            templates = emptyList(),
+                            onSaveTemplate = { _, _ -> },
+                            onDeleteTemplate = { },
+                            onExprChange = { fallback = it },
+                            onInvalidChange = { }
+                        )
+                    }
+
+                    error?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
 
-                if (mode == DomainTargetMode.EXISTING) {
-                    OutlinedButton(
-                        onClick = { showTargets = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("目标：$existingTarget") }
-                } else {
-                    ConditionSection(
-                        title = "优先条件",
-                        initial = primary,
-                        tags = tags,
-                        matchCount = { matchNodes(it).size },
-                        matchNodes = { matchNodes(it) },
-                        templates = emptyList(),
-                        onSaveTemplate = { _, _ -> },
-                        onDeleteTemplate = { },
-                        onExprChange = { primary = it },
-                        onInvalidChange = { }
-                    )
-                    ConditionSection(
-                        title = "回落条件",
-                        initial = fallback,
-                        tags = tags,
-                        matchCount = { if (fallback == null) 0 else matchNodes(it).size },
-                        matchNodes = { if (fallback == null) emptyList() else matchNodes(it) },
-                        templates = emptyList(),
-                        onSaveTemplate = { _, _ -> },
-                        onDeleteTemplate = { },
-                        onExprChange = { fallback = it },
-                        onInvalidChange = { }
-                    )
-                }
-
-                error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider()
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    TextButton(enabled = !busy, onClick = {
+                        val cleaned = patterns
+                            .map { DomainPattern(it.kind, it.value.trim().trimStart('.')) }
+                            .filter { it.value.isNotBlank() }
+                        if (cleaned.isEmpty()) {
+                            error = "至少填写一个域名"
+                            return@TextButton
+                        }
+                        if (mode == DomainTargetMode.EXISTING && existingTarget.isBlank()) {
+                            error = "请选择目标"
+                            return@TextButton
+                        }
+                        onSave(
+                            initial.copy(
+                                name = name.trim(),
+                                mode = mode,
+                                existingTarget = existingTarget,
+                                primary = initial.primary.copy(expr = primary),
+                                fallback = initial.fallback.copy(expr = fallback),
+                                patterns = cleaned
+                            )
+                        )
+                    }) {
+                        Text(
+                            if (busy) "保存中…" else "保存",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(enabled = !busy, onClick = {
-                val cleaned = patterns
-                    .map { DomainPattern(it.kind, it.value.trim().trimStart('.')) }
-                    .filter { it.value.isNotBlank() }
-                if (cleaned.isEmpty()) {
-                    error = "至少填写一个域名"
-                    return@TextButton
-                }
-                if (mode == DomainTargetMode.EXISTING && existingTarget.isBlank()) {
-                    error = "请选择目标"
-                    return@TextButton
-                }
-                onSave(
-                    initial.copy(
-                        name = name.trim(),
-                        mode = mode,
-                        existingTarget = existingTarget,
-                        primary = initial.primary.copy(expr = primary),
-                        fallback = initial.fallback.copy(expr = fallback),
-                        patterns = cleaned
-                    )
-                )
-            }) { Text("保存") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
         }
-    )
+    }
 
     if (showTargets) {
         TargetPicker(
@@ -319,9 +390,42 @@ private fun DomainPolicyEditor(
 }
 
 @Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp)
+    )
+}
+
+@Composable
+private fun DomainPatternEditor(
+    pattern: DomainPattern,
+    onChange: (DomainPattern) -> Unit,
+    onDelete: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PatternKindChip(pattern.kind) { onChange(pattern.copy(kind = it)) }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onDelete) { Text("删除") }
+        }
+        OutlinedTextField(
+            value = pattern.value,
+            onValueChange = { onChange(pattern.copy(value = it)) },
+            placeholder = { Text("例如 example.com", style = MaterialTheme.typography.bodyLarge) },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
 private fun PatternKindChip(kind: DomainMatchKind, onChange: (DomainMatchKind) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    androidx.compose.foundation.layout.Box {
+    Column {
         OutlinedButton(onClick = { open = true }) {
             Text(kind.label, style = MaterialTheme.typography.labelSmall)
         }

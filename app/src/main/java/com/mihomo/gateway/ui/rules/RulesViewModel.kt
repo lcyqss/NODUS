@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+private val HIDDEN_TARGETS = setOf("COMPATIBLE", "PASS", "PASS-RULE", "REJECT-DROP")
+
 data class RulesUiState(
     val builtIn: List<RuleInfo> = emptyList(),
     val custom: List<CustomRule> = emptyList(),
@@ -85,9 +87,16 @@ class RulesViewModel(
                 // __dev_* 是设备策略生成的内部出口组（根组 / 优先 / 回落），
                 // 按设备 MAC 生效，不应该出现在域名规则的“目标策略”里。
                 proxies.filter {
-                    it.isGroup && !it.name.startsWith("__dev_") && !it.name.startsWith("__dom_")
+                    it.isGroup &&
+                        it.name !in HIDDEN_TARGETS &&
+                        !it.name.startsWith("__dev_") &&
+                        !it.name.startsWith("__dom_")
                 }.forEach { add(it.name) }
-                proxies.filter { !it.isGroup }.take(80).forEach { add(it.name) }
+                proxies.filter {
+                    !it.isGroup &&
+                        !it.name.startsWith("剩余流量") &&
+                        !it.name.startsWith("套餐到期")
+                }.take(80).forEach { add(it.name) }
             }.distinct()
             val mode = api.configs().getOrNull()?.mode ?: "rule"
             val conflicts = ruleRepository.conflicts()

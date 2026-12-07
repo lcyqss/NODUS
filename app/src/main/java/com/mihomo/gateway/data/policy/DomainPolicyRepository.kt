@@ -163,7 +163,9 @@ class DomainPolicyRepository(
                 // 域名策略里“回落条件为空”表示不配置回落；主条件为空仍表示全部节点
                 val fallback = if (policy.fallback.expr == null) emptyList() else
                     allNodes.filter { tagRepository.matches(allTags, policy.fallback.expr, it) }
-                val members = (primary + fallback).map { it.name }.distinct()
+                val members = (primary + fallback).map { it.name }
+                    .filterNot(::isInfoNode)
+                    .distinct()
                 if (members.isEmpty()) return null
                 val line = groupLine(policy.groupName, members)
                 ResolvedTarget(policy.groupName, line)
@@ -186,8 +188,21 @@ class DomainPolicyRepository(
         buildList {
             add("DIRECT")
             add("REJECT")
-            proxies.filter { !it.name.startsWith("__dev_") && !it.name.startsWith("__dom_") }
-                .forEach { add(it.name) }
+            proxies.filter {
+                it.name !in HIDDEN_TARGETS &&
+                    !isInfoNode(it.name) &&
+                    !it.name.startsWith("__dev_") &&
+                    !it.name.startsWith("__dom_")
+            }.forEach { add(it.name) }
         }.distinct()
+    }
+
+    private companion object {
+        /** 这些是 mihomo 的子规则控制关键字/内置组，不适合作为普通设备目标。 */
+        val HIDDEN_TARGETS = setOf("COMPATIBLE", "PASS", "PASS-RULE", "REJECT-DROP")
+
+        /** 订阅里附带的流量/到期提示不是真实节点。 */
+        fun isInfoNode(name: String): Boolean =
+            name.startsWith("剩余流量") || name.startsWith("套餐到期")
     }
 }
