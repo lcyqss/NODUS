@@ -126,6 +126,7 @@ data class AppSettings(
     val subscriptions: String = "",
     val activeSubId: String = "",
     val devicePolicies: String = "",
+    val domainPolicies: String = "[]",
     val nodeTags: String = "",
     val policyIntervalSec: Int = 60,
     val ipFollowIntervalSec: Int = 60,

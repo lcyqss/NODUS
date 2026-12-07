@@ -280,6 +280,7 @@ class SettingsViewModel(
                             geoUpdateIntervalDays = s.geoUpdateIntervalDays ?: c.geoUpdateIntervalDays,
                             favoriteNodes = s.favoriteNodes ?: c.favoriteNodes,
                             devicePolicies = s.devicePolicies ?: c.devicePolicies,
+                            domainPolicies = s.domainPolicies ?: c.domainPolicies,
                             nodeTags = s.nodeTags ?: c.nodeTags,
                             conditionTemplates = s.conditionTemplates ?: c.conditionTemplates,
                             policyIntervalSec = s.policyIntervalSec ?: c.policyIntervalSec,
@@ -336,6 +337,8 @@ class SettingsViewModel(
                     .onFailure { throw IllegalStateException("规则恢复后应用失败: ${it.message}") }
                 runCatching { AppContainer.devicePolicies.apply() }
                     .onFailure { throw IllegalStateException("设备策略恢复后应用失败: ${it.message}") }
+                runCatching { AppContainer.domainPolicies.apply() }
+                    .onFailure { throw IllegalStateException("域名策略恢复后应用失败: ${it.message}") }
             }
             _message.value = result.fold(
                 onSuccess = { "配置已恢复" },

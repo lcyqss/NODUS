@@ -43,6 +43,7 @@ object BackupCodec {
         val geoUpdateIntervalDays: Int? = null,
         val favoriteNodes: String? = null,
         val devicePolicies: String? = null,
+        val domainPolicies: String? = null,
         val nodeTags: String? = null,
         val conditionTemplates: String? = null,
         val policyIntervalSec: Int? = null,
@@ -98,6 +99,7 @@ object BackupCodec {
                     .put("geoUpdateIntervalDays", current.geoUpdateIntervalDays)
                     .put("favoriteNodes", current.favoriteNodes)
                     .put("devicePolicies", current.devicePolicies)
+                    .put("domainPolicies", current.domainPolicies)
                     .put("nodeTags", current.nodeTags)
                     .put("conditionTemplates", current.conditionTemplates)
                     .put("policyIntervalSec", current.policyIntervalSec)
@@ -133,6 +135,7 @@ object BackupCodec {
                 geoUpdateIntervalDays = s.intOrNull("geoUpdateIntervalDays"),
                 favoriteNodes = s.stringOrNull("favoriteNodes"),
                 devicePolicies = s.stringOrNull("devicePolicies"),
+                domainPolicies = s.stringOrNull("domainPolicies"),
                 nodeTags = s.stringOrNull("nodeTags"),
                 conditionTemplates = s.stringOrNull("conditionTemplates"),
                 policyIntervalSec = s.intOrNull("policyIntervalSec"),

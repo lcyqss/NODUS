@@ -72,6 +72,8 @@ object AppContainer {
         private set
     lateinit var devicePolicies: DevicePolicyRepository
         private set
+    lateinit var domainPolicies: com.mihomo.gateway.data.policy.DomainPolicyRepository
+        private set
     lateinit var nodeTags: NodeTagRepository
         private set
     lateinit var nodeCatalog: NodeCatalogRepository
@@ -114,6 +116,15 @@ object AppContainer {
             api = api,
             base = BASE
         )
+        domainPolicies = com.mihomo.gateway.data.policy.DomainPolicyRepository(
+            context = app,
+            settings = settings,
+            catalog = nodeCatalog,
+            tagRepository = nodeTags,
+            shell = shell,
+            api = api,
+            base = BASE
+        )
         geoData = GeoDataRepositoryImpl(app, shell, base = BASE)
         coreUpdates = CoreUpdateRepositoryImpl(app)
         profiles = ProfileRepositoryImpl(
@@ -124,6 +135,7 @@ object AppContainer {
             coreInstaller = core,
             rules = rules,
             devicePolicies = devicePolicies,
+            domainPolicies = domainPolicies,
             base = BASE
         )
     }

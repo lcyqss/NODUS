@@ -62,7 +62,7 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         SegmentedControl(
-            options = listOf("设备策略", "规则"),
+            options = listOf("设备策略", "规则", "域名策略"),
             selectedIndex = section,
             onSelect = { section = it }
         )
@@ -72,6 +72,10 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
         if (section == 0) {
             Box(Modifier.weight(1f)) {
                 DevicePolicyScreen(vm = policyVm)
+            }
+        } else if (section == 2) {
+            Box(Modifier.weight(1f)) {
+                com.mihomo.gateway.ui.domain.DomainPolicyScreen()
             }
         } else {
             SummaryLine(state)

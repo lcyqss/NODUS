@@ -187,7 +187,8 @@ class OverviewViewModel(
                 val byName = nodes.associateBy { it.name }
                 // 设备策略的 __dev_ 组是按设备的隐藏出口，不代表首页展示的主链路
                 val groups = nodes.filter {
-                    it.isGroup && !it.now.isNullOrBlank() && !it.name.startsWith("__dev_")
+                    it.isGroup && !it.now.isNullOrBlank() && !it.name.startsWith("__dev_") &&
+                        !it.name.startsWith("__dom_")
                 }
                 val nested = groups.filter { it.name != "GLOBAL" }.flatMap { it.all }.toSet()
                 // 顶层策略组：不被其他组引用的组（GLOBAL 除外）

@@ -7,6 +7,7 @@ import com.mihomo.gateway.core.CoreInstaller
 import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.policy.DevicePolicyApplier
+import com.mihomo.gateway.data.policy.DomainPolicyApplier
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.model.ProviderMeta
 import com.mihomo.gateway.model.SubscriptionCodec
@@ -57,6 +58,7 @@ class ProfileRepositoryImpl(
     private val coreInstaller: CoreInstaller,
     private val rules: RuleRepository,
     private val devicePolicies: DevicePolicyApplier,
+    private val domainPolicies: DomainPolicyApplier,
     private val base: String = AppConfig.BASE_DIR
 ) : ProfileRepository {
 
@@ -272,6 +274,8 @@ class ProfileRepositoryImpl(
         rules.injectOnly().onFailure { Log.w(TAG, "inject rules failed: ${it.message}") }
         devicePolicies.applyToConfig()
             .onFailure { Log.w(TAG, "apply device policy failed: ${it.message}") }
+        domainPolicies.applyToConfig()
+            .onFailure { Log.w(TAG, "apply domain policy failed: ${it.message}") }
 
         // 两处注入都只改文件：运行中统一热重载一次，失败回滚
         if (running) {
