@@ -9,7 +9,8 @@ import com.mihomo.gateway.data.catalog.DeviceTarget
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeInfo
 import com.mihomo.gateway.data.config.DevicePolicyConfig
-import com.mihomo.gateway.data.config.ConfigWriteLock
+import com.mihomo.gateway.data.config.ConfigCommit
+import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.model.NodeTag
@@ -82,6 +83,7 @@ class DevicePolicyRepositoryImpl(
     private val neighbors: NeighborResolver,
     private val shell: ShellExecutor,
     private val api: MihomoApi,
+    private val configTransaction: ConfigTransaction,
     private val base: String = AppConfig.BASE_DIR
 ) : DevicePolicyRepository {
 
@@ -196,22 +198,15 @@ class DevicePolicyRepositoryImpl(
      * @return true 表示完成 reload，false 表示内核未运行、仅写入配置。
      */
     private suspend fun applyAndReload(failurePrefix: String): Result<Boolean> {
-        val applied = applyToConfig()
+        val applied = applyToConfigInternal(reload = true)
         if (applied.isFailure) {
             appliedIps = null
-            return Result.failure(applied.exceptionOrNull()!!)
-        }
-        if (!coreRunning()) return Result.success(false)
-        val reload = api.reloadConfigs()
-        if (reload.isFailure) {
-            shell.run("cp -f $base/config.yaml.bak.policy $base/config.yaml", 20_000)
-            api.reloadConfigs()
-            appliedIps = null
             return Result.failure(
-                IllegalStateException("$failurePrefix: ${reload.exceptionOrNull()?.message}")
+                IllegalStateException("$failurePrefix: ${applied.exceptionOrNull()?.message}")
             )
         }
-        return Result.success(true)
+        val commit = applied.getOrThrow()
+        return Result.success(commit is ConfigCommit.Applied && commit.reloaded)
     }
 
     /**
@@ -259,19 +254,44 @@ class DevicePolicyRepositoryImpl(
     }
 
     override suspend fun applyToConfig(): Result<Unit> =
-        ConfigWriteLock.mutex.withLock { applyToConfigLocked() }
+        applyToConfigInternal(reload = false).map { Unit }
 
-    private suspend fun applyToConfigLocked(): Result<Unit> = withContext(Dispatchers.IO) {
+    private data class DeviceSideEffects(
+        val text: String,
+        val mac: String,
+        val dns: String
+    )
+
+    private suspend fun applyToConfigInternal(reload: Boolean): Result<ConfigCommit> {
         // 任何一次写入失败/中途退出都让已应用映射失效，下次 sync 会重试
         appliedIps = null
-        val original = shell.run("cat $base/config.yaml 2>/dev/null").stdout
-        if (original.isBlank()) return@withContext Result.failure(IllegalStateException("读取配置失败"))
-
         val plans = runtime()
-        val enabledPlans = plans.filter { it.policy.enabled }
-        val validPlans = enabledPlans.filter {
-            it.policy.mode == DeviceRoutingMode.DIRECT || it.targetGroup != null
+        val validPlans = plans.filter {
+            it.policy.enabled &&
+                (it.policy.mode == DeviceRoutingMode.DIRECT || it.targetGroup != null)
         }
+
+        val mutation = configTransaction.mutate(
+            reason = "设备策略",
+            reload = reload
+        ) { original ->
+            val side = buildConfig(original, validPlans)
+            side.text to side
+        }
+        if (mutation.isFailure) {
+            return Result.failure(mutation.exceptionOrNull()!!)
+        }
+
+        val side = mutation.getOrThrow().value
+        writeMacRules(side.mac, side.dns).getOrElse { return Result.failure(it) }
+        appliedIps = validPlans.associate {
+            it.policy.id to appliedKey(it.ip, it.ipv6s, it.policy.mode, it.targetGroup)
+        }
+        return Result.success(mutation.getOrThrow().commit)
+    }
+
+    /** 纯文本构建，供 ConfigTransaction 在锁内调用。 */
+    private fun buildConfig(original: String, validPlans: List<PolicyRuntime>): DeviceSideEffects {
         val groups = mutableListOf<String>()
         val subRules = mutableListOf<Pair<String, List<String>>>()
         val listeners = mutableListOf<String>()
@@ -317,28 +337,7 @@ class DevicePolicyRepositoryImpl(
         text = DevicePolicyConfig.injectGroups(text, groups)
         text = DevicePolicyConfig.injectSubRules(text, subRules)
         text = DevicePolicyConfig.injectListeners(text, listeners)
-
-        // 内容没有变化就不要重写配置/备份，避免无意义的 IO 与 flash 写入
-        if (text.trimEnd('\n') == original.trimEnd('\n')) {
-            writeMacRules(macLines.toString(), directDns.toString()).getOrElse { return@withContext Result.failure(it) }
-            appliedIps = validPlans.associate { it.policy.id to appliedKey(it.ip, it.ipv6s, it.policy.mode, it.targetGroup) }
-            return@withContext Result.success(Unit)
-        }
-
-        val cache = File(context.cacheDir, "config.device-policy.yaml")
-        runCatching { cache.writeText(text) }
-            .getOrElse { return@withContext Result.failure(it) }
-
-        val replace = shell.run(
-            "cp -f $base/config.yaml $base/config.yaml.bak.policy && " +
-                "cp -f ${cache.absolutePath} $base/config.yaml",
-            20_000
-        )
-        if (replace.code == 0) {
-            writeMacRules(macLines.toString(), directDns.toString()).getOrElse { return@withContext Result.failure(it) }
-            appliedIps = validPlans.associate { it.policy.id to appliedKey(it.ip, it.ipv6s, it.policy.mode, it.targetGroup) }
-            Result.success(Unit)
-        } else Result.failure(IllegalStateException("写入配置失败"))
+        return DeviceSideEffects(text, macLines.toString(), directDns.toString())
     }
 
     private val syncMutex = Mutex()

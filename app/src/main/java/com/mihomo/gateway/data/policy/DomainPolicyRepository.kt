@@ -1,12 +1,10 @@
 package com.mihomo.gateway.data.policy
 
-import android.content.Context
-import com.mihomo.gateway.core.AppConfig
-import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeInfo
-import com.mihomo.gateway.data.config.ConfigWriteLock
+import com.mihomo.gateway.data.config.ConfigCommit
+import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.config.DomainPolicyConfig
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.tags.NodeTagRepository
@@ -16,9 +14,7 @@ import com.mihomo.gateway.model.DomainTargetMode
 import com.mihomo.gateway.model.NodeTag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /** 供订阅安装流程调用：只改 config，不触发重载。 */
 interface DomainPolicyApplier {
@@ -74,13 +70,11 @@ internal fun mergeDomainPolicies(current: List<DomainPolicy>, policy: DomainPoli
  * 设备策略设备的 devrule 不包含这些规则。
  */
 class DomainPolicyRepository(
-    private val context: Context,
     private val settings: SettingsStore,
     private val catalog: NodeCatalogRepository,
     private val tagRepository: NodeTagRepository,
-    private val shell: ShellExecutor,
     private val api: MihomoApi,
-    private val base: String = AppConfig.BASE_DIR
+    private val configTransaction: ConfigTransaction
 ) : DomainPolicyApplier {
 
     suspend fun policies(): List<DomainPolicy> =
@@ -131,65 +125,50 @@ class DomainPolicyRepository(
     }
 
     suspend fun apply(): Result<String> = withContext(Dispatchers.IO) {
-        val applied = applyToConfig()
-        if (applied.isFailure) {
-            return@withContext Result.failure(applied.exceptionOrNull()!!)
-        }
-        if (!coreRunning()) return@withContext Result.success("已写入配置（内核未运行）")
-        val reload = api.reloadConfigs()
-        if (reload.isFailure) {
-            shell.run("cp -f $base/config.yaml.bak.domain $base/config.yaml", 20_000)
-            api.reloadConfigs()
-            return@withContext Result.failure(
-                IllegalStateException("重载失败，已回滚: ${reload.exceptionOrNull()?.message}")
-            )
-        }
-        Result.success("域名策略已生效")
+        applyInternal(reload = true).fold(
+            onSuccess = { commit ->
+                when (commit) {
+                    ConfigCommit.Unchanged -> Result.success("域名策略未变化")
+                    is ConfigCommit.Applied -> Result.success(
+                        if (commit.reloaded) "域名策略已生效" else "已写入配置（内核未运行）"
+                    )
+                }
+            },
+            onFailure = { Result.failure(it) }
+        )
     }
 
     /** 订阅安装流程使用：只写配置，不 reload。 */
-    override suspend fun applyToConfig(): Result<Unit> = withContext(Dispatchers.IO) {
-        ConfigWriteLock.mutex.withLock {
-            val original = shell.run("cat $base/config.yaml", 20_000).stdout
-            if (original.isBlank()) return@withLock Result.failure(
-                IllegalStateException("配置文件为空")
-            )
+    override suspend fun applyToConfig(): Result<Unit> =
+        applyInternal(reload = false).map { Unit }
 
-            val policies = policies().filter { it.enabled }
-            val allNodes = runCatching { catalog.nodes() }.getOrElse { emptyList() }
-            val allTags = runCatching { tagRepository.allTags(allNodes) }.getOrElse { emptyList() }
+    private suspend fun applyInternal(reload: Boolean): Result<ConfigCommit> {
+        val policies = policies().filter { it.enabled }
+        val allNodes = runCatching { catalog.nodes() }.getOrElse { emptyList() }
+        val allTags = runCatching { tagRepository.allTags(allNodes) }.getOrElse { emptyList() }
 
-            val groupLines = mutableListOf<String>()
-            val ruleLines = mutableListOf<String>()
+        val groupLines = mutableListOf<String>()
+        val ruleLines = mutableListOf<String>()
+        policies.forEach { policy ->
+            val target = resolveTarget(policy, allNodes, allTags) ?: return@forEach
+            val policyRules = policy.patterns.mapNotNull { it.toRule(target.name) }
+            if (policyRules.isEmpty()) return@forEach
+            if (target.groupLine != null) groupLines += target.groupLine
+            ruleLines += policyRules
+        }
 
-            policies.forEach { policy ->
-                val target = resolveTarget(policy, allNodes, allTags) ?: return@forEach
-                val policyRules = policy.patterns.mapNotNull { it.toRule(target.name) }
-                if (policyRules.isEmpty()) return@forEach
-                if (target.groupLine != null) groupLines += target.groupLine
-                ruleLines += policyRules
-            }
-
+        return configTransaction.mutate(
+            reason = "域名策略",
+            reload = reload
+        ) { original ->
             var text = DomainPolicyConfig.strip(original)
             if (ruleLines.isNotEmpty()) {
                 text = DomainPolicyConfig.injectGroups(text, groupLines)
                 text = DomainPolicyConfig.injectSubRules(text, ruleLines)
                 text = DomainPolicyConfig.injectRule(text)
             }
-
-            if (text.trimEnd('\n') == original.trimEnd('\n')) return@withLock Result.success(Unit)
-
-            val cache = File(context.cacheDir, "config.domain-policy.yaml")
-            runCatching { cache.writeText(text) }
-                .getOrElse { return@withLock Result.failure(it) }
-            val replace = shell.run(
-                "cp -f $base/config.yaml $base/config.yaml.bak.domain && " +
-                    "cp -f ${cache.absolutePath} $base/config.yaml",
-                20_000
-            )
-            if (replace.code == 0) Result.success(Unit)
-            else Result.failure(IllegalStateException("写入配置失败"))
-        }
+            text to Unit
+        }.map { it.commit }
     }
 
     private data class ResolvedTarget(val name: String, val groupLine: String?)
@@ -228,10 +207,6 @@ class DomainPolicyRepository(
             "url: 'https://www.gstatic.com/generate_204', interval: 300 }"
     }
 
-    private suspend fun coreRunning(): Boolean =
-        shell.run("pidof mihomo").stdout.isNotBlank()
-
-    /** 供 UI 预览使用：返回可选的现有目标。 */
     suspend fun existingTargets(): List<String> = withContext(Dispatchers.IO) {
         val proxies = api.proxies().getOrNull().orEmpty()
         buildList {

@@ -13,6 +13,7 @@ import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.api.MihomoApiImpl
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeCatalogRepositoryImpl
+import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.policy.DevicePolicyRepository
 import com.mihomo.gateway.data.policy.DevicePolicyRepositoryImpl
 import com.mihomo.gateway.data.policy.PolicyBackupService
@@ -52,6 +53,8 @@ object AppContainer {
     lateinit var navigator: AppNavigator
         private set
     lateinit var api: MihomoApi
+        private set
+    lateinit var configTransaction: ConfigTransaction
         private set
     lateinit var gateway: GatewayController
         private set
@@ -95,12 +98,19 @@ object AppContainer {
         navigator = AppNavigator()
         shell = ShellExecutorImpl()
         api = MihomoApiImpl(secret = SECRET)
-        gateway = GatewayControllerImpl(shell, api, base = BASE)
+        configTransaction = ConfigTransaction(app, shell, api, BASE)
+        gateway = GatewayControllerImpl(shell, api, configTransaction, base = BASE)
         settings = SettingsStoreImpl(app)
         core = AssetInstaller(app, shell, base = BASE)
         health = GatewayHealthChecker(shell, api)
         neighbors = NeighborResolver(shell)
-        rules = RuleRepositoryImpl(app, shell, api, RuleStore(app), base = BASE)
+        rules = RuleRepositoryImpl(
+            shell = shell,
+            api = api,
+            store = RuleStore(app),
+            configTransaction = configTransaction,
+            base = BASE
+        )
         nodeCatalog = NodeCatalogRepositoryImpl(app, settings)
         nodeTags = NodeTagRepositoryImpl(settings)
         conditionTemplates = ConditionTemplateRepositoryImpl(settings)
@@ -114,16 +124,15 @@ object AppContainer {
             neighbors = neighbors,
             shell = shell,
             api = api,
+            configTransaction = configTransaction,
             base = BASE
         )
         domainPolicies = com.mihomo.gateway.data.policy.DomainPolicyRepository(
-            context = app,
             settings = settings,
             catalog = nodeCatalog,
             tagRepository = nodeTags,
-            shell = shell,
             api = api,
-            base = BASE
+            configTransaction = configTransaction
         )
         geoData = GeoDataRepositoryImpl(app, shell, base = BASE)
         coreUpdates = CoreUpdateRepositoryImpl(app)

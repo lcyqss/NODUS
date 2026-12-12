@@ -1,9 +1,9 @@
 package com.mihomo.gateway.data.repo
 
 import com.mihomo.gateway.core.AppConfig
-import android.content.Context
 import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.store.RuleStore
 import com.mihomo.gateway.model.CustomRule
 import com.mihomo.gateway.model.RuleKind
@@ -12,7 +12,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /** 最近一次成功应用时的规则快照；generation 变化表示外部完成了 apply。 */
 data class RulesApplyState(
@@ -44,10 +43,10 @@ interface RuleRepository {
 }
 
 class RuleRepositoryImpl(
-    private val context: Context,
     private val shell: ShellExecutor,
     private val api: MihomoApi,
     private val store: RuleStore,
+    private val configTransaction: ConfigTransaction,
     private val base: String = AppConfig.BASE_DIR
 ) : RuleRepository {
 
@@ -81,29 +80,14 @@ class RuleRepositoryImpl(
 
     override suspend fun apply(): Result<String> = withContext(Dispatchers.IO) {
         val enabled = store.rules.value.filter { it.enabled }
-        val current = shell.run("cat $base/config.yaml 2>/dev/null").stdout
-        if (current.isBlank()) return@withContext Result.failure(IllegalStateException("读取配置失败"))
-
-        val injected = inject(current, enabled.map { it.toRuleLine() })
-        val cache = File(context.cacheDir, "config.rules.yaml")
-        cache.writeText(injected)
-
-        val replace = shell.run(
-            "cp -f $base/config.yaml $base/config.yaml.bak.rules && " +
-                "cp -f ${cache.absolutePath} $base/config.yaml",
-            20_000
-        )
-        if (replace.code != 0) {
-            return@withContext Result.failure(IllegalStateException("写入配置失败"))
+        val applied = configTransaction.mutate(
+            reason = "自定义规则",
+            reload = true
+        ) { current ->
+            inject(current, enabled.map { it.toRuleLine() }) to Unit
         }
-
-        val reload = api.reloadConfigs()
-        if (reload.isFailure) {
-            shell.run("cp -f $base/config.yaml.bak.rules $base/config.yaml", 20_000)
-            api.reloadConfigs()
-            return@withContext Result.failure(
-                IllegalStateException("重载失败，已回滚: ${reload.exceptionOrNull()?.message}")
-            )
+        if (applied.isFailure) {
+            return@withContext Result.failure(applied.exceptionOrNull()!!)
         }
         _applyState.value = RulesApplyState(
             generation = _applyState.value.generation + 1,
@@ -131,16 +115,12 @@ class RuleRepositoryImpl(
 
     override suspend fun injectOnly(): Result<Unit> = withContext(Dispatchers.IO) {
         val enabled = store.rules.value.filter { it.enabled }
-        val current = shell.run("cat $base/config.yaml 2>/dev/null").stdout
-        if (current.isBlank()) return@withContext Result.failure(IllegalStateException("读取配置失败"))
-
-        val injected = inject(current, enabled.map { it.toRuleLine() })
-        val cache = File(context.cacheDir, "config.rules.yaml")
-        cache.writeText(injected)
-
-        val replace = shell.run("cp -f ${cache.absolutePath} $base/config.yaml", 20_000)
-        if (replace.code == 0) Result.success(Unit)
-        else Result.failure(IllegalStateException("写入配置失败"))
+        configTransaction.mutate(
+            reason = "自定义规则",
+            reload = false
+        ) { current ->
+            inject(current, enabled.map { it.toRuleLine() }) to Unit
+        }.map { Unit }
     }
 
     override suspend fun conflicts(): Set<String> {

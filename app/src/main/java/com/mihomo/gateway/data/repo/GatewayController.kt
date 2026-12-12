@@ -46,9 +46,17 @@ interface GatewayController {
     suspend fun readConf(): GatewayConf
 }
 
+internal fun applyModeLine(text: String, mode: String): String {
+    val lines = text.lines().toMutableList()
+    val index = lines.indexOfFirst { it.trimEnd().startsWith("mode:") }
+    if (index >= 0) lines[index] = "mode: $mode" else lines.add(0, "mode: $mode")
+    return lines.joinToString("\n")
+}
+
 class GatewayControllerImpl(
     private val shell: ShellExecutor,
     private val api: MihomoApi,
+    private val configTransaction: com.mihomo.gateway.data.config.ConfigTransaction,
     private val base: String = AppConfig.BASE_DIR
 ) : GatewayController {
 
@@ -112,15 +120,15 @@ class GatewayControllerImpl(
             )
         }
         // mihomo 的 PATCH /configs 只改运行时；reload 或重启会回到配置文件里的 mode。
-        // 内核没运行时只写文件，等下次启动生效。
-        val hasMode = shell.run("grep -q '^mode:' $base/config.yaml", 5_000).code == 0
-        val written = if (hasMode) {
-            shell.run("sed -i 's/^mode:.*/mode: $mode/' $base/config.yaml", 5_000)
-        } else {
-            shell.run("sed -i '1i mode: $mode' $base/config.yaml", 5_000)
-        }
-        if (written.code != 0) {
-            return Result.failure(IllegalStateException("写入运行模式失败"))
+        // 文件通过 ConfigTransaction 写入，保证校验/备份/锁统一。
+        val written = configTransaction.mutate(
+            reason = "运行模式",
+            reload = false
+        ) { text -> applyModeLine(text, mode) to Unit }
+        if (written.isFailure) {
+            return Result.failure(
+                IllegalStateException(written.exceptionOrNull()?.message ?: "写入运行模式失败")
+            )
         }
         Result.success(Unit)
     }
