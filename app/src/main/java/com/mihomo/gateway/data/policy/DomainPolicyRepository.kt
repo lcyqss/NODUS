@@ -215,11 +215,8 @@ class DomainPolicyRepository(
         }
     }
 
-    private fun groupLine(name: String, members: List<String>): String {
-        val proxies = members.joinToString(", ") { "'" + it.replace("'", "''") + "'" }
-        return "- { name: $name, type: fallback, proxies: [$proxies], " +
-            "url: 'https://www.gstatic.com/generate_204', interval: 300 }"
-    }
+    private fun groupLine(name: String, members: List<String>): String =
+        GroupFactory.render(GroupFactory.domainFallback(name, members))
 
     suspend fun existingTargets(): List<String> = withContext(Dispatchers.IO) {
         val proxies = api.proxies().getOrNull().orEmpty()

@@ -450,49 +450,28 @@ class DevicePolicyRepositoryImpl(
         is TagExpr.Not -> exprIds(expr.item)
     }
 
-    private fun buildGroups(plan: PolicyRuntime): List<String> {        val baseName = groupName(plan.policy)
-        val out = mutableListOf<String>()
-        if (plan.primaryNodes.isNotEmpty()) {
-            out += groupLine("${baseName}_p", "url-test", plan.primaryNodes.map { it.name }, 300)
-        }
-        if (plan.fallbackNodes.isNotEmpty()) {
-            out += groupLine("${baseName}_f", "url-test", plan.fallbackNodes.map { it.name }, 300)
-        }
-        if (plan.primaryNodes.isNotEmpty() && plan.fallbackNodes.isNotEmpty()) {
-            out += groupLine(
-                baseName,
-                if (plan.policy.maxDelayMs > 0) "select" else "fallback",
-                listOf("${baseName}_p", "${baseName}_f"),
-                60
+    private fun buildGroups(plan: PolicyRuntime): List<String> =
+        GroupFactory.renderAll(
+            GroupFactory.deviceGroups(
+                baseName = groupName(plan.policy),
+                primary = plan.primaryNodes.map { it.name },
+                fallback = plan.fallbackNodes.map { it.name },
+                maxDelayMs = plan.policy.maxDelayMs
             )
-        }
-        return out
-    }
+        )
 
     private fun groupTarget(
         policy: DevicePolicy,
         primary: List<NodeInfo>,
         fallback: List<NodeInfo>
-    ): String? = when {
-        primary.isNotEmpty() && fallback.isNotEmpty() -> groupName(policy)
-        primary.isNotEmpty() -> "${groupName(policy)}_p"
-        fallback.isNotEmpty() -> "${groupName(policy)}_f"
-        else -> null
-    }
+    ): String? = GroupFactory.rootName(
+        groupName(policy),
+        primary.map { it.name },
+        fallback.map { it.name }
+    )
 
     private fun groupName(policy: DevicePolicy): String =
         "__dev_" + policy.id.replace("-", "").take(10)
-
-    private fun groupLine(
-        name: String,
-        type: String,
-        members: List<String>,
-        interval: Int
-    ): String {
-        val proxies = members.joinToString(", ") { "'" + it.replace("'", "''") + "'" }
-        return "- { name: $name, type: $type, proxies: [$proxies], " +
-            "url: 'https://www.gstatic.com/generate_204', interval: $interval }"
-    }
 
     private fun pickIp(ips: List<String>): String? =
         ips.firstOrNull { IPV4.matches(it) }
