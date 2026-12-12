@@ -11,6 +11,8 @@ import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.config.ManagedSections
 import com.mihomo.gateway.data.policy.DevicePolicyApplier
 import com.mihomo.gateway.data.policy.DomainPolicyApplier
+import com.mihomo.gateway.data.policy.PolicyRuleCompiler
+import com.mihomo.gateway.data.policy.toPolicyRule
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.model.ProviderMeta
 import com.mihomo.gateway.model.SubscriptionCodec
@@ -276,7 +278,7 @@ class ProfileRepositoryImpl(
 
         // 自定义规则 / 设备策略 / 域名策略统一编译进配置
         val baseText = shell.run("cat $base/config.yaml 2>/dev/null", 20_000).stdout
-        val ruleLines = rules.rules.value.filter { it.enabled }.map { it.toRuleLine() }
+        val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
         val compiled = if (baseText.isNotBlank()) {
             val baseWithRules = RuleConfig.inject(baseText, ruleLines)
             val device = devicePolicies.renderContribution(baseWithRules)

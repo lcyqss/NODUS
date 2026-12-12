@@ -177,7 +177,7 @@ class DomainPolicyRepository(
             val rules = mutableListOf<String>()
             policies.forEach { policy ->
                 val target = resolveTarget(policy, allNodes, allTags) ?: return@forEach
-                val policyRules = policy.patterns.mapNotNull { it.toRule(target.name) }
+                val policyRules = policy.toPolicyRules(target.name).map { it.toRuleLine() }
                 if (policyRules.isEmpty()) return@forEach
                 if (target.groupLine != null) groups += target.groupLine
                 rules += policyRules

@@ -3,6 +3,8 @@ package com.mihomo.gateway.data.config
 import com.mihomo.gateway.core.AppConfig
 import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.data.policy.DevicePolicyApplier
+import com.mihomo.gateway.data.policy.PolicyRuleCompiler
+import com.mihomo.gateway.data.policy.toPolicyRule
 import com.mihomo.gateway.data.policy.DomainPolicyApplier
 import com.mihomo.gateway.data.repo.RuleConfig
 import com.mihomo.gateway.data.repo.RuleRepository
@@ -29,7 +31,7 @@ class ConfigCoordinator(
             return@withContext Result.failure(IllegalStateException("读取配置失败"))
         }
 
-        val ruleLines = rules.rules.value.filter { it.enabled }.map { it.toRuleLine() }
+        val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
         val baseWithRules = RuleConfig.inject(current, ruleLines)
         val device = devicePolicies.renderContribution(baseWithRules).getOrElse {
             return@withContext Result.failure(it)
