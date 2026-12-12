@@ -189,22 +189,21 @@ object RuleConfig {
         // 设备策略的 SRC-IP 规则必须保持在最前；域名策略的 SUB-RULE 次之；
         // 自定义规则插在它们之后，避免覆盖域名策略优先级。
         val domainEnd = kept.indexOfFirst { it.trim() == com.mihomo.gateway.data.config.DomainPolicyConfig.RULE_END }
+        val domainRule = kept.indexOfFirst {
+            it.trimStart().startsWith("- SUB-RULE") && it.contains("domain_policy")
+        }
         val policyEnd = kept.indexOfFirst { it.trim() == DevicePolicyConfig.RULE_END }
         val rulesIndex = when {
             domainEnd >= 0 -> domainEnd
+            domainRule >= 0 -> domainRule
             policyEnd >= 0 -> policyEnd
             else -> kept.indexOfFirst { it.trimEnd() == "rules:" }
         }
 
         // 与订阅现有 rules 的缩进保持一致，否则 YAML 解析失败
-        val indent = if (rulesIndex >= 0) {
-            kept.drop(rulesIndex + 1)
-                .firstOrNull { it.startsWith(" ") && it.trimStart().startsWith("- ") }
-                ?.takeWhile { it == ' ' }
-                ?: "  "
-        } else {
-            "  "
-        }
+        val firstRule = kept.drop(rulesIndex + 1)
+            .firstOrNull { it.trimStart().startsWith("- ") }
+        val indent = firstRule?.takeWhile { it == ' ' } ?: "  "
 
         val block = buildList {
             add("$indent$MARK_START")

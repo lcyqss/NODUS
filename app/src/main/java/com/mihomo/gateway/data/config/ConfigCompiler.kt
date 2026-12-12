@@ -45,19 +45,7 @@ object ConfigCompiler {
      * 设备组/子规则/listener → 域名组/子规则/入口规则 → 自定义规则。
      */
     fun compile(base: String, sections: ManagedSections): String {
-        var text = stripManaged(base)
-
-        text = DevicePolicyConfig.injectGroups(text, sections.deviceGroups)
-        text = DevicePolicyConfig.injectSubRules(text, sections.deviceSubRules)
-        text = DevicePolicyConfig.injectListeners(text, sections.deviceListeners)
-
-        if (sections.domainRules.isNotEmpty()) {
-            text = DomainPolicyConfig.injectGroups(text, sections.domainGroups)
-            text = DomainPolicyConfig.injectSubRules(text, sections.domainRules)
-            text = DomainPolicyConfig.injectRule(text)
-        }
-
-        text = RuleConfig.inject(text, sections.customRuleLines)
-        return text
+        val rendered = ConfigDocument.compile(base, sections)
+        return RuleConfig.inject(rendered, sections.customRuleLines)
     }
 }
