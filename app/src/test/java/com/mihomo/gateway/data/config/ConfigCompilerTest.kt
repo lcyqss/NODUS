@@ -33,10 +33,11 @@ class ConfigCompilerTest {
         val compiled = ConfigCompiler.compile(base, sections)
         assertTrue(compiled.contains("__dev_x"))
         assertTrue(compiled.contains("devrule_x"))
-        assertTrue(compiled.contains("domain_policy:"))
+        assertFalse(compiled.contains("domain_policy"))
+        assertFalse(compiled.contains("SUB-RULE"))
         assertTrue(compiled.contains("__dom_x"))
 
-        val domainRule = compiled.indexOf("SUB-RULE,(OR,((NETWORK,TCP),(NETWORK,UDP))),domain_policy")
+        val domainRule = compiled.indexOf("DOMAIN-SUFFIX,dom.example")
         val custom = compiled.indexOf("DOMAIN-SUFFIX,custom.example")
         val subscription = compiled.indexOf("DOMAIN-SUFFIX,example.net")
         assertTrue(domainRule in 0 until custom)
@@ -56,7 +57,7 @@ class ConfigCompilerTest {
     @Test
     fun `compile is idempotent with same snapshot`() {
         val once = ConfigCompiler.compile(base, sections)
-        val twice = ConfigCompiler.compile(once, sections, previousCustomRules = sections.customRuleLines)
+        val twice = ConfigCompiler.compile(once, sections, previousCustomRules = sections.customRuleLines, previousDomainRules = sections.domainRules)
         assertEquals(once.trimEnd(), twice.trimEnd())
     }
 }

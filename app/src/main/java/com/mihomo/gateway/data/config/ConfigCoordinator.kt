@@ -23,6 +23,7 @@ class ConfigCoordinator(
     private val domainPolicies: DomainPolicyApplier,
     private val transaction: ConfigTransaction,
     private val snapshot: RuleSnapshotStore,
+    private val domainSnapshot: RuleSnapshotStore,
     private val base: String = AppConfig.BASE_DIR
 ) {
 
@@ -34,7 +35,8 @@ class ConfigCoordinator(
 
         val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
         val previousRules = snapshot.read()
-        val baseWithRules = ConfigDocument.withCustomRules(current, previousRules, ruleLines)
+        val previousDomainRules = domainSnapshot.read()
+        val baseWithRules = ConfigDocument.withCustomRules(current, previousRules, ruleLines, previousDomainRules)
         val device = devicePolicies.renderContribution(baseWithRules).getOrElse {
             return@withContext Result.failure(it)
         }
@@ -52,7 +54,8 @@ class ConfigCoordinator(
                 domainGroups = domain.groups,
                 domainRules = domain.rules
             ),
-            previousCustomRules = previousRules
+            previousCustomRules = previousRules,
+            previousDomainRules = previousDomainRules
         )
 
         val applied = transaction.mutate(
@@ -74,6 +77,7 @@ class ConfigCoordinator(
         }
         runCatching { devicePolicies.markApplied() }
         snapshot.write(ruleLines)
+        domainSnapshot.write(domain.rules)
         Result.success(applied.getOrThrow().commit)
     }
 }

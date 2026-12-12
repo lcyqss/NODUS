@@ -68,6 +68,7 @@ class ProfileRepositoryImpl(
     private val domainPolicies: DomainPolicyApplier,
     private val configTransaction: ConfigTransaction,
     private val snapshot: RuleSnapshotStore,
+    private val domainSnapshot: RuleSnapshotStore,
     private val base: String = AppConfig.BASE_DIR
 ) : ProfileRepository {
 
@@ -283,6 +284,7 @@ class ProfileRepositoryImpl(
         val baseText = shell.run("cat $base/config.yaml 2>/dev/null", 20_000).stdout
         val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
         val previousRules = snapshot.read()
+        val previousDomainRules = domainSnapshot.read()
         val compiled = if (baseText.isNotBlank()) {
             val baseWithRules = ConfigDocument.withCustomRules(baseText, previousRules, ruleLines)
             val device = devicePolicies.renderContribution(baseWithRules)
@@ -296,7 +298,7 @@ class ProfileRepositoryImpl(
                     domainGroups = domain.getOrThrow().groups,
                     domainRules = domain.getOrThrow().rules
                 )
-                ConfigCompiler.compile(baseText, sections, previousRules) to device.getOrThrow()
+                ConfigCompiler.compile(baseText, sections, previousRules, previousDomainRules) to device.getOrThrow()
             } else {
                 null
             }

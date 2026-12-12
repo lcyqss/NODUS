@@ -6,15 +6,16 @@ import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.representer.Representer
 
 /**
- * 结构化配置渲染：按 YAML 结构替换受管组/子规则/listener/入口规则。
- * 自定义规则通过快照识别旧规则，不再依赖 config.yaml 里的 marker。
+ * 结构化配置渲染：按 YAML 结构替换受管组/子规则/listener/规则。
+ * 自定义规则和域名规则通过快照识别旧行，不再依赖 marker。
  */
 object ConfigDocument {
 
     fun compile(
         base: String,
         sections: ManagedSections,
-        previousCustomRules: List<String> = emptyList()
+        previousCustomRules: List<String> = emptyList(),
+        previousDomainRules: List<String> = emptyList()
     ): String {
         val clean = stripLegacyCustomRules(base)
         val root = runCatching {
@@ -24,17 +25,18 @@ object ConfigDocument {
         mergeGroups(root, sections)
         mergeListeners(root, sections)
         mergeSubRules(root, sections)
-        mergeRules(root, sections, previousCustomRules)
+        mergeRules(root, sections, previousCustomRules, previousDomainRules)
 
         val options = DumperOptions().apply { defaultFlowStyle = DumperOptions.FlowStyle.BLOCK }
         return Yaml(SafeConstructor(), Representer(options), options).dump(root)
     }
 
-    /** 只替换 rules 中的自定义规则，供设备子规则解析使用。 */
+    /** 只替换 rules 中的自定义/域名规则，供设备子规则解析使用。 */
     fun withCustomRules(
         base: String,
         previousCustomRules: List<String>,
-        customRuleLines: List<String>
+        customRuleLines: List<String>,
+        previousDomainRules: List<String> = emptyList()
     ): String {
         val clean = stripLegacyCustomRules(base)
         val root = runCatching {
@@ -43,7 +45,8 @@ object ConfigDocument {
         mergeRules(
             root,
             ManagedSections(customRuleLines = customRuleLines),
-            previousCustomRules
+            previousCustomRules,
+            previousDomainRules
         )
         val options = DumperOptions().apply { defaultFlowStyle = DumperOptions.FlowStyle.BLOCK }
         return Yaml(SafeConstructor(), Representer(options), options).dump(root)
@@ -76,36 +79,36 @@ object ConfigDocument {
         val subRules = (root["sub-rules"] as? MutableMap<String, Any?>) ?: linkedMapOf()
         subRules.keys.removeIf { it == "domain_policy" || it.startsWith("devrule_") }
         sections.deviceSubRules.forEach { (name, rules) -> subRules[name] = rules }
-        if (sections.domainRules.isNotEmpty()) {
-            subRules["domain_policy"] = sections.domainRules
-        }
         if (subRules.isEmpty()) root.remove("sub-rules") else root["sub-rules"] = subRules
     }
 
     private fun mergeRules(
         root: MutableMap<String, Any?>,
         sections: ManagedSections,
-        previousCustomRules: List<String>
+        previousCustomRules: List<String>,
+        previousDomainRules: List<String>
     ) {
         @Suppress("UNCHECKED_CAST")
         val rules = (root["rules"] as? MutableList<Any?>) ?: mutableListOf()
+
+        // 旧版本的 SUB-RULE 入口直接丢弃
         rules.removeAll {
             val line = (it as? String)?.trim().orEmpty()
             line.startsWith("SUB-RULE") && line.contains("domain_policy")
         }
 
-        val previous = previousCustomRules.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        val previous = (previousCustomRules + previousDomainRules)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
         if (previous.isNotEmpty()) {
             rules.removeAll { (it as? String)?.trim() in previous }
         }
 
-        var insertAt = 0
-        if (sections.domainRules.isNotEmpty()) {
-            // 域名策略必须高于订阅规则，自定义规则再插到它后面
-            rules.add(0, "SUB-RULE,(OR,((NETWORK,TCP),(NETWORK,UDP))),domain_policy")
-            insertAt = 1
-        }
-        rules.addAll(insertAt, sections.customRuleLines)
+        val domain = sections.domainRules.map { it.trim() }.filter { it.isNotBlank() }
+        val custom = sections.customRuleLines.map { it.trim() }.filter { it.isNotBlank() }
+        rules.addAll(0, domain)
+        rules.addAll(domain.size, custom)
         root["rules"] = rules
     }
 

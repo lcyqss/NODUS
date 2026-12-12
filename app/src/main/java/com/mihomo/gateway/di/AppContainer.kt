@@ -62,6 +62,8 @@ object AppContainer {
         private set
     lateinit var ruleSnapshot: RuleSnapshotStore
         private set
+    lateinit var domainSnapshot: RuleSnapshotStore
+        private set
     lateinit var gateway: GatewayController
         private set
     lateinit var geoData: GeoDataRepository
@@ -106,6 +108,7 @@ object AppContainer {
         api = MihomoApiImpl(secret = SECRET)
         configTransaction = ConfigTransaction(app, shell, api, BASE)
         ruleSnapshot = RuleSnapshotStore(app)
+        domainSnapshot = RuleSnapshotStore(app, "applied_domain_rules.txt")
         gateway = GatewayControllerImpl(shell, api, configTransaction, base = BASE)
         settings = SettingsStoreImpl(app)
         core = AssetInstaller(app, shell, base = BASE)
@@ -144,6 +147,7 @@ object AppContainer {
             domainPolicies = domainPolicies,
             transaction = configTransaction,
             snapshot = ruleSnapshot,
+            domainSnapshot = domainSnapshot,
             base = BASE
         )
         geoData = GeoDataRepositoryImpl(app, shell, base = BASE)
@@ -159,6 +163,7 @@ object AppContainer {
             domainPolicies = domainPolicies,
             configTransaction = configTransaction,
             snapshot = ruleSnapshot,
+            domainSnapshot = domainSnapshot,
             base = BASE
         )
     }

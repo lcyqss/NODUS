@@ -37,6 +37,7 @@ object ConfigCompiler {
     fun compile(
         base: String,
         sections: ManagedSections,
-        previousCustomRules: List<String> = emptyList()
-    ): String = ConfigDocument.compile(base, sections, previousCustomRules)
+        previousCustomRules: List<String> = emptyList(),
+        previousDomainRules: List<String> = emptyList()
+    ): String = ConfigDocument.compile(base, sections, previousCustomRules, previousDomainRules)
 }

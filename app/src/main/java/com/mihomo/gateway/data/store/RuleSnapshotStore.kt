@@ -8,9 +8,12 @@ import java.io.File
  *
  * 用于结构化删除旧规则，替代 config.yaml 里的 # >>> custom rules 标记。
  */
-class RuleSnapshotStore(context: Context) {
+class RuleSnapshotStore(
+    context: Context,
+    fileName: String = "applied_custom_rules.txt"
+) {
 
-    private val file = File(context.filesDir, "applied_custom_rules.txt")
+    private val file = File(context.filesDir, fileName)
 
     fun read(): List<String> = runCatching {
         if (!file.exists()) emptyList()
