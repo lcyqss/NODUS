@@ -66,8 +66,7 @@ class DomainPolicyViewModel : ViewModel() {
         val s = _state.value
         return s.nodes.filter {
             it.name.isNotBlank() &&
-                !it.name.startsWith("剩余流量") &&
-                !it.name.startsWith("套餐到期") &&
+                !com.mihomo.gateway.data.policy.ProxyCatalog.isInfoNode(it.name) &&
                 tags.matches(s.tags, expr, it)
         }
     }

@@ -21,8 +21,6 @@ interface DomainPolicyApplier {
 }
 
 /** 这些是 mihomo 的子规则控制关键字/内置组，不适合作为普通设备目标。 */
-internal val HIDDEN_DOMAIN_TARGETS = setOf("COMPATIBLE", "PASS", "PASS-RULE", "REJECT-DROP")
-
 private fun normalizeTarget(raw: String): String = when (raw.trim().lowercase()) {
     "direct" -> "DIRECT"
     "reject" -> "REJECT"
@@ -45,7 +43,7 @@ internal fun validateDomainPolicy(policy: DomainPolicy): String? {
         val target = policy.existingTarget.trim()
         if (target.isBlank()) return "请选择目标"
         if (target.startsWith("__")) return "不能选择内部策略组"
-        if (target in HIDDEN_DOMAIN_TARGETS) {
+        if (ProxyCatalog.isHiddenTarget(target)) {
             return "该目标不能用于域名策略：$target"
         }
         if (target.contains(',') || target.any { it.isISOControl() }) return "目标名称不合法"
@@ -150,7 +148,7 @@ class DomainPolicyRepository(
                     allNodes.filter { tagRepository.matches(allTags, policy.fallback.expr, it) }
                 val members = (primary + fallback).map { it.name }
                     .filter { it.isNotBlank() }
-                    .filterNot(::isInfoNode)
+                    .filterNot { ProxyCatalog.isInfoNode(it) }
                     .distinct()
                 if (members.isEmpty()) return null
                 ResolvedDomainTarget(policy, policy.groupName, members)
@@ -163,19 +161,8 @@ class DomainPolicyRepository(
         buildList {
             add("DIRECT")
             add("REJECT")
-            proxies.filter {
-                it.name.isNotBlank() &&
-                    it.name !in HIDDEN_DOMAIN_TARGETS &&
-                    !isInfoNode(it.name) &&
-                    !it.name.startsWith("__dev_") &&
-                    !it.name.startsWith("__dom_")
-            }.forEach { add(it.name) }
+            proxies.filter { ProxyCatalog.isSelectableTarget(it.name) }.forEach { add(it.name) }
         }.distinct()
     }
 
-    private companion object {
-        /** 订阅里附带的流量/到期提示不是真实节点。 */
-        fun isInfoNode(name: String): Boolean =
-            name.startsWith("剩余流量") || name.startsWith("套餐到期")
-    }
 }

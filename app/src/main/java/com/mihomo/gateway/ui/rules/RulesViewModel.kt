@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.config.ConfigCoordinator
+import com.mihomo.gateway.data.policy.ProxyCatalog
 import com.mihomo.gateway.data.repo.RuleRepository
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.CustomRule
@@ -79,23 +80,7 @@ class RulesViewModel(
                 return@launch
             }
             val proxies = api.proxies().getOrNull().orEmpty()
-            val targets = buildList {
-                add("DIRECT")
-                add("REJECT")
-                // __dev_* 是设备策略生成的内部出口组（根组 / 优先 / 回落），
-                // 按设备 MAC 生效，不应该出现在域名规则的“目标策略”里。
-                proxies.filter {
-                    it.isGroup &&
-                        it.name !in HIDDEN_TARGETS &&
-                        !it.name.startsWith("__dev_") &&
-                        !it.name.startsWith("__dom_")
-                }.forEach { add(it.name) }
-                proxies.filter {
-                    !it.isGroup &&
-                        !it.name.startsWith("剩余流量") &&
-                        !it.name.startsWith("套餐到期")
-                }.take(80).forEach { add(it.name) }
-            }.distinct()
+            val targets = ProxyCatalog.targetNames(proxies)
             val mode = api.configs().getOrNull()?.mode ?: "rule"
             val conflicts = ruleRepository.conflicts()
             val appliedLines = ruleRepository.appliedRuleLines()

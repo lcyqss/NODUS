@@ -116,7 +116,7 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
         val target = pendingNode ?: return@LaunchedEffect
         if (state.groups.isEmpty()) return@LaunchedEffect
         val candidates = state.groups.filter { g ->
-            g.name != "GLOBAL" && !g.name.startsWith("__dev_") && !g.name.startsWith("__dom_") &&
+            g.name != "GLOBAL" && !com.mihomo.gateway.data.policy.ProxyCatalog.isInternalGroup(g.name) &&
                 g.members.any { it.name == target }
         }
         val group = candidates.firstOrNull { it.type.equals("Selector", true) }
