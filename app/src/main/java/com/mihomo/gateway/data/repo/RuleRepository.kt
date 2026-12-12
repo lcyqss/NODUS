@@ -84,7 +84,7 @@ class RuleRepositoryImpl(
             reason = "自定义规则",
             reload = true
         ) { current ->
-            inject(current, enabled.map { it.toRuleLine() }) to Unit
+            RuleConfig.inject(current, enabled.map { it.toRuleLine() }) to Unit
         }
         if (applied.isFailure) {
             return@withContext Result.failure(applied.exceptionOrNull()!!)
@@ -105,8 +105,8 @@ class RuleRepositoryImpl(
         text.lineSequence().forEach { raw ->
             val line = raw.trim()
             when {
-                line == MARK_START -> inside = true
-                line == MARK_END -> inside = false
+                line == RuleConfig.MARK_START -> inside = true
+                line == RuleConfig.MARK_END -> inside = false
                 inside && line.startsWith("- ") -> lines += line.removePrefix("- ").trim()
             }
         }
@@ -119,7 +119,7 @@ class RuleRepositoryImpl(
             reason = "自定义规则",
             reload = false
         ) { current ->
-            inject(current, enabled.map { it.toRuleLine() }) to Unit
+            RuleConfig.inject(current, enabled.map { it.toRuleLine() }) to Unit
         }.map { Unit }
     }
 
@@ -151,54 +151,61 @@ class RuleRepositoryImpl(
         }
     }
 
-    companion object {
-        const val MARK_START = "# >>> custom rules"
-        const val MARK_END = "# <<< custom rules"
+}
 
-        /** 把自定义规则插入 `rules:` 之后，移除旧的标记块。 */
-        fun inject(original: String, ruleLines: List<String>): String {
-            val kept = mutableListOf<String>()
-            var skipping = false
-            original.lineSequence().forEach { line ->
-                val trimmed = line.trim()
-                when {
-                    trimmed == MARK_START -> skipping = true
-                    trimmed == MARK_END -> skipping = false
-                    !skipping -> kept.add(line)
-                }
-            }
+object RuleConfig {
+    const val MARK_START = "# >>> custom rules"
+    const val MARK_END = "# <<< custom rules"
 
-            // 设备策略的 SRC-IP 规则必须保持在最前；域名策略的 SUB-RULE 次之；
-            // 自定义规则插在它们之后，避免覆盖域名策略优先级。
-            val domainEnd = kept.indexOfFirst { it.trim() == com.mihomo.gateway.data.config.DomainPolicyConfig.RULE_END }
-            val policyEnd = kept.indexOfFirst { it.trim() == DevicePolicyConfig.RULE_END }
-            val rulesIndex = when {
-                domainEnd >= 0 -> domainEnd
-                policyEnd >= 0 -> policyEnd
-                else -> kept.indexOfFirst { it.trimEnd() == "rules:" }
+    /** 移除自定义规则标记块，返回基础配置文本。 */
+    fun strip(original: String): String {
+        val kept = mutableListOf<String>()
+        var skipping = false
+        original.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            when {
+                trimmed == MARK_START -> skipping = true
+                trimmed == MARK_END -> skipping = false
+                !skipping -> kept.add(line)
             }
+        }
+        return kept.joinToString("\n")
+    }
 
-            // 与订阅现有 rules 的缩进保持一致，否则 YAML 解析失败
-            val indent = if (rulesIndex >= 0) {
-                kept.drop(rulesIndex + 1)
-                    .firstOrNull { it.startsWith(" ") && it.trimStart().startsWith("- ") }
-                    ?.takeWhile { it == ' ' }
-                    ?: "  "
-            } else {
-                "  "
-            }
+    /** 把自定义规则插入 `rules:` 之后，移除旧的标记块。 */
+    fun inject(original: String, ruleLines: List<String>): String {
+        val kept = strip(original).lines().toMutableList()
 
-            val block = buildList {
-                add("$indent$MARK_START")
-                ruleLines.forEach { add("$indent- $it") }
-                add("$indent$MARK_END")
-            }
-            return if (rulesIndex >= 0) {
-                kept.addAll(rulesIndex + 1, block)
-                kept.joinToString("\n")
-            } else {
-                (kept + "rules:" + block).joinToString("\n")
-            }
+        // 设备策略的 SRC-IP 规则必须保持在最前；域名策略的 SUB-RULE 次之；
+        // 自定义规则插在它们之后，避免覆盖域名策略优先级。
+        val domainEnd = kept.indexOfFirst { it.trim() == com.mihomo.gateway.data.config.DomainPolicyConfig.RULE_END }
+        val policyEnd = kept.indexOfFirst { it.trim() == DevicePolicyConfig.RULE_END }
+        val rulesIndex = when {
+            domainEnd >= 0 -> domainEnd
+            policyEnd >= 0 -> policyEnd
+            else -> kept.indexOfFirst { it.trimEnd() == "rules:" }
+        }
+
+        // 与订阅现有 rules 的缩进保持一致，否则 YAML 解析失败
+        val indent = if (rulesIndex >= 0) {
+            kept.drop(rulesIndex + 1)
+                .firstOrNull { it.startsWith(" ") && it.trimStart().startsWith("- ") }
+                ?.takeWhile { it == ' ' }
+                ?: "  "
+        } else {
+            "  "
+        }
+
+        val block = buildList {
+            add("$indent$MARK_START")
+            ruleLines.forEach { add("$indent- $it") }
+            add("$indent$MARK_END")
+        }
+        return if (rulesIndex >= 0) {
+            kept.addAll(rulesIndex + 1, block)
+            kept.joinToString("\n")
+        } else {
+            (kept + "rules:" + block).joinToString("\n")
         }
     }
 }
