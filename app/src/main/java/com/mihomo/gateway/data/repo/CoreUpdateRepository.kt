@@ -22,6 +22,21 @@ data class CoreUpdateInfo(
     val sha256: String?
 )
 
+/**
+ * 从 GitHub release 的 expanded_assets HTML 中取指定资源的 SHA256。
+ * GitHub 现在会在资源行内直接渲染 `sha256:<64hex>`，不依赖 api.github.com，
+ * 可避开 API 的匿名限流。
+ */
+internal fun parseDigestFromAssetsHtml(html: String, assetName: String): String? {
+    val index = html.indexOf(assetName)
+    if (index < 0) return null
+    val end = minOf(html.length, index + 4096)
+    return Regex("sha256:([0-9a-fA-F]{64})")
+        .find(html.substring(index, end))
+        ?.groupValues
+        ?.get(1)
+}
+
 interface CoreUpdateRepository {
     suspend fun check(useProxy: Boolean): Result<CoreUpdateInfo>
     suspend fun download(
@@ -72,7 +87,11 @@ class CoreUpdateRepositoryImpl(
                 ?: error("未找到 Android arm64 内核")
             val url = if (href.startsWith("http")) href else "https://github.com$href"
             val name = href.substringAfterLast('/')
-            Result.success(CoreUpdateInfo(tag, name, url, fetchDigest(client, tag, name)))
+            // 优先用资源行内的 digest；API 匿名限流时仍能校验
+            val digest = parseDigestFromAssetsHtml(assetsHtml, name)
+                ?: fetchDigest(client, tag, name)
+                ?: fetchDigest(directClient, tag, name)
+            Result.success(CoreUpdateInfo(tag, name, url, digest))
         } catch (e: Exception) {
             Result.failure(e)
         }
