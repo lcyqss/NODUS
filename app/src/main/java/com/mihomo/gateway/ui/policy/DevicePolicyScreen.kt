@@ -151,6 +151,9 @@ fun DevicePolicyScreen(
                 vm.exportBackup()
             }
         )
+        if (showBackup) {
+            BackupDialog(vm = vm, onDismiss = { showBackup = false })
+        }
         return
     }
 
