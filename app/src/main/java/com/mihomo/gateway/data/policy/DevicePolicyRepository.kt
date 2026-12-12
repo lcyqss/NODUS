@@ -341,54 +341,9 @@ class DevicePolicyRepositoryImpl(
         original: String,
         validPlans: List<PolicyRuntime>
     ): DeviceContribution {
-        val groups = mutableListOf<String>()
-        val subRules = mutableListOf<Pair<String, List<String>>>()
-        val listeners = mutableListOf<String>()
-        val macLines = StringBuilder()
-        val directDns = StringBuilder()
         val baseText = DevicePolicyConfig.normalizeDnsListen(DevicePolicyConfig.strip(original))
         val globalRules = parseGlobalRules(baseText)
-
-        var portIndex = 0
-        validPlans.forEach { plan ->
-            val mode = plan.policy.mode
-            val mac = plan.policy.mac.lowercase()
-            if (mode == DeviceRoutingMode.DIRECT) {
-                plan.ipv6s.forEach { directDns.append(it).append('\n') }
-                macLines.append(mac).append('\t').append("direct")
-                    .append('\t').append(0).append('\t').append(0)
-                    .append('\t').append(plan.ip.orEmpty()).append('\n')
-                return@forEach
-            }
-            val target = plan.targetGroup ?: return@forEach
-            if (portIndex >= 40) return@forEach
-            groups += buildGroups(plan)
-            val base = AppConfig.DEVICE_REDIR_PORT_BASE + portIndex * 2
-            portIndex++
-            val name = plan.policy.id.replace("-", "").take(8)
-            val ruleName = "devrule_$name"
-            val ruleMode = mode == DeviceRoutingMode.RULE
-            if (ruleMode) {
-                subRules += ruleName to globalRules.mapNotNull { rewriteRule(it, target) }
-            }
-            val targetClause = if (ruleMode) "rule: '$ruleName'" else "proxy: '$target'"
-            listeners += "- { name: 'dev4-$name', type: redir, port: $base, " +
-                "listen: 0.0.0.0, $targetClause }"
-            listeners += "- { name: 'dev6-$name', type: tproxy, port: ${base + 1}, " +
-                "listen: 0.0.0.0, $targetClause, udp: true }"
-            macLines.append(mac).append('\t')
-                .append(if (ruleMode) "rule" else "global").append('\t')
-                .append(base).append('\t').append(base + 1)
-                .append('\t').append(plan.ip.orEmpty()).append('\n')
-        }
-
-        return DeviceContribution(
-            groups = groups,
-            subRules = subRules,
-            listeners = listeners,
-            macPolicy = macLines.toString(),
-            directDns = directDns.toString()
-        )
+        return DevicePolicyCompiler.compile(validPlans, globalRules)
     }
 
     private val syncMutex = Mutex()
@@ -487,27 +442,6 @@ class DevicePolicyRepositoryImpl(
         (root["rules"] as? List<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
             ?: emptyList()
     }.getOrDefault(emptyList())
-
-    private fun rewriteRule(rule: String, target: String): String? {
-        val parts = rule.split(',').map { it.trim() }.toMutableList()
-        if (parts.isEmpty()) return null
-        val type = parts[0].uppercase()
-        if (type == "SUB-RULE") return null
-        if (type == "MATCH") {
-            if (parts.size >= 2) parts[1] = target
-            return parts.joinToString(",")
-        }
-        if (type == "AND" || type == "OR" || type == "NOT") return rule
-        if (parts.size < 3) return rule
-        val oldTarget = parts[2].uppercase()
-        if (oldTarget == "DIRECT" || oldTarget == "REJECT" || oldTarget == "PASS" ||
-            oldTarget == "REJECT-DROP"
-        ) {
-            return rule
-        }
-        parts[2] = target
-        return parts.joinToString(",")
-    }
 
     private fun ruleLine(ip: String, target: String?): String {
         if (target.isNullOrBlank() || ip.isBlank()) return ""
