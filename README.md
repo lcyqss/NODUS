@@ -16,7 +16,7 @@
 
 <https://github.com/lcyqss/NODUS/releases/latest>
 
-当前版本：**v2.63.2**（versionCode 210）。
+当前版本：**v2.63.3**（versionCode 252）。
 
 ## 界面预览
 
@@ -264,7 +264,7 @@ KEYSTORE_KEY_PASSWORD
 
 ## 版本
 
-当前版本：**v2.63.2**（versionCode 210）。
+当前版本：**v2.63.3**（versionCode 252）。
 
 近期变更：
 

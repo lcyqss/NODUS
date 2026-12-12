@@ -20,8 +20,8 @@ android {
         applicationId = "com.mihomo.gateway"
         minSdk = 29
         targetSdk = 35
-        versionCode = 251
-        versionName = "2.63.2"
+        versionCode = 252
+        versionName = "2.63.3"
     }
 
     signingConfigs {
