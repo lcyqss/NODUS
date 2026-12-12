@@ -7,7 +7,6 @@ import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.store.RuleStore
 import com.mihomo.gateway.model.CustomRule
 import com.mihomo.gateway.model.RuleKind
-import com.mihomo.gateway.data.config.DevicePolicyConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,12 +27,6 @@ interface RuleRepository {
     fun update(rule: CustomRule): Result<Unit>
     fun delete(id: String)
     fun move(id: String, up: Boolean)
-
-    /** 注入到 config.yaml 顶部并重载；失败自动回滚。 */
-    suspend fun apply(): Result<String>
-
-    /** 只把启用规则写进 config.yaml（不重载内核），用于内核未运行时。 */
-    suspend fun injectOnly(): Result<Unit>
 
     /** 读取 config.yaml 中当前已注入的自定义规则行（不含标记）。 */
     suspend fun appliedRuleLines(): List<String>
@@ -81,26 +74,6 @@ class RuleRepositoryImpl(
         store.move(id, up)
     }
 
-    override suspend fun apply(): Result<String> = withContext(Dispatchers.IO) {
-        val enabled = store.rules.value.filter { it.enabled }
-        val applied = configTransaction.mutate(
-            reason = "自定义规则",
-            reload = true
-        ) { current ->
-            RuleConfig.inject(current, enabled.map { it.toRuleLine() }) to Unit
-        }
-        if (applied.isFailure) {
-            return@withContext Result.failure(applied.exceptionOrNull()!!)
-        }
-        _applyState.value = RulesApplyState(
-            generation = _applyState.value.generation + 1,
-            rules = store.rules.value
-        )
-        Result.success(
-            if (enabled.isEmpty()) "已清除自定义规则" else "已应用 ${enabled.size} 条自定义规则"
-        )
-    }
-
     override suspend fun appliedRuleLines(): List<String> = withContext(Dispatchers.IO) {
         val text = shell.run("cat $base/config.yaml 2>/dev/null").stdout
         val lines = mutableListOf<String>()
@@ -114,16 +87,6 @@ class RuleRepositoryImpl(
             }
         }
         lines
-    }
-
-    override suspend fun injectOnly(): Result<Unit> = withContext(Dispatchers.IO) {
-        val enabled = store.rules.value.filter { it.enabled }
-        configTransaction.mutate(
-            reason = "自定义规则",
-            reload = false
-        ) { current ->
-            RuleConfig.inject(current, enabled.map { it.toRuleLine() }) to Unit
-        }.map { Unit }
     }
 
     override fun markApplied() {
@@ -188,15 +151,11 @@ object RuleConfig {
 
         // 设备策略的 SRC-IP 规则必须保持在最前；域名策略的 SUB-RULE 次之；
         // 自定义规则插在它们之后，避免覆盖域名策略优先级。
-        val domainEnd = kept.indexOfFirst { it.trim() == com.mihomo.gateway.data.config.DomainPolicyConfig.RULE_END }
         val domainRule = kept.indexOfFirst {
             it.trimStart().startsWith("- SUB-RULE") && it.contains("domain_policy")
         }
-        val policyEnd = kept.indexOfFirst { it.trim() == DevicePolicyConfig.RULE_END }
         val rulesIndex = when {
-            domainEnd >= 0 -> domainEnd
             domainRule >= 0 -> domainRule
-            policyEnd >= 0 -> policyEnd
             else -> kept.indexOfFirst { it.trimEnd() == "rules:" }
         }
 

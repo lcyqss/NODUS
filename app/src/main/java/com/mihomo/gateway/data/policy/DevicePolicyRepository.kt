@@ -9,9 +9,6 @@ import com.mihomo.gateway.data.catalog.DeviceTarget
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeInfo
 import com.mihomo.gateway.data.config.DeviceContribution
-import com.mihomo.gateway.data.config.DevicePolicyConfig
-import com.mihomo.gateway.data.config.ConfigCommit
-import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.model.NodeTag
@@ -43,10 +40,8 @@ data class PolicyRuntime(
     val error: String?
 )
 
-/** 供订阅安装流程在写盘后调用：只改 config，不触发重载。 */
+/** 供 ConfigCompiler 生成设备配置片段。 */
 interface DevicePolicyApplier {
-    suspend fun applyToConfig(): Result<Unit>
-
     /** 纯构建配置片段，供 ConfigCompiler 一次性编译使用。 */
     suspend fun renderContribution(base: String): Result<DeviceContribution>
 
@@ -68,13 +63,10 @@ interface DevicePolicyRepository : DevicePolicyApplier {
     suspend fun nodes(): List<NodeInfo>
     suspend fun tags(): List<NodeTag>
 
-    /** 保存并立即应用（运行中会热重载）。 */
-    suspend fun save(policy: DevicePolicy, applyNow: Boolean = true): Result<String>
+    /** 只保存，配置由 ConfigCoordinator 统一应用。 */
+    suspend fun save(policy: DevicePolicy): Result<String>
 
-    suspend fun delete(id: String, applyNow: Boolean = true): Result<String>
-
-    /** 重新解析设备/节点并应用。 */
-    suspend fun apply(): Result<String>
+    suspend fun delete(id: String): Result<String>
 
     /** 按延迟阈值切换优先/回落组（仅 maxDelayMs > 0 的策略）。 */
     suspend fun evaluateRouting(): Result<Int>
@@ -93,7 +85,6 @@ class DevicePolicyRepositoryImpl(
     private val neighbors: NeighborResolver,
     private val shell: ShellExecutor,
     private val api: MihomoApi,
-    private val configTransaction: ConfigTransaction,
     private val base: String = AppConfig.BASE_DIR
 ) : DevicePolicyRepository {
 
@@ -174,51 +165,20 @@ class DevicePolicyRepositoryImpl(
         }
     }
 
-    override suspend fun save(policy: DevicePolicy, applyNow: Boolean): Result<String> = withContext(Dispatchers.IO) {
+    override suspend fun save(policy: DevicePolicy): Result<String> = withContext(Dispatchers.IO) {
         val current = DevicePolicyCodec.decode(settings.settings.first().devicePolicies)
         // 同一 MAC 只保留一条策略，避免出现多条 SRC-IP 规则只命中第一条
         val list = current.filterNot {
             it.id == policy.id || it.mac.equals(policy.mac, true)
         } + policy
         settings.update { it.copy(devicePolicies = DevicePolicyCodec.encode(list)) }
-        if (!applyNow) return@withContext Result.success("已保存")
-        apply().map { "已应用 " + policy.label.ifBlank { policy.mac } }
+        Result.success("已保存")
     }
 
-    override suspend fun delete(id: String, applyNow: Boolean): Result<String> = withContext(Dispatchers.IO) {
+    override suspend fun delete(id: String): Result<String> = withContext(Dispatchers.IO) {
         val current = DevicePolicyCodec.decode(settings.settings.first().devicePolicies)
         settings.update { it.copy(devicePolicies = DevicePolicyCodec.encode(current.filterNot { it.id == id })) }
-        if (!applyNow) return@withContext Result.success("已删除")
-        apply().map { "已删除设备策略" }
-    }
-
-    override suspend fun apply(): Result<String> = withContext(Dispatchers.IO) {
-        val reloaded = applyAndReload("重载失败，已回滚")
-        if (reloaded.isFailure) {
-            return@withContext Result.failure(reloaded.exceptionOrNull()!!)
-        }
-        if (reloaded.getOrDefault(false)) {
-            evaluateRouting()
-            Result.success("设备策略已生效")
-        } else {
-            Result.success("已写入配置（内核未运行）")
-        }
-    }
-
-    /**
-     * 写配置并在内核运行时 reload；失败统一回滚。
-     * @return true 表示完成 reload，false 表示内核未运行、仅写入配置。
-     */
-    private suspend fun applyAndReload(failurePrefix: String): Result<Boolean> {
-        val applied = applyToConfigInternal(reload = true)
-        if (applied.isFailure) {
-            appliedIps = null
-            return Result.failure(
-                IllegalStateException("$failurePrefix: ${applied.exceptionOrNull()?.message}")
-            )
-        }
-        val commit = applied.getOrThrow()
-        return Result.success(commit is ConfigCommit.Applied && commit.reloaded)
+        Result.success("已删除")
     }
 
     /**
@@ -265,43 +225,6 @@ class DevicePolicyRepositoryImpl(
         appliedIps = null
     }
 
-    override suspend fun applyToConfig(): Result<Unit> =
-        applyToConfigInternal(reload = false).map { Unit }
-
-    private data class DeviceSideEffects(
-        val text: String,
-        val mac: String,
-        val dns: String
-    )
-
-    private suspend fun applyToConfigInternal(reload: Boolean): Result<ConfigCommit> {
-        // 任何一次写入失败/中途退出都让已应用映射失效，下次 sync 会重试
-        appliedIps = null
-        val plans = runtime()
-        val validPlans = plans.filter {
-            it.policy.enabled &&
-                (it.policy.mode == DeviceRoutingMode.DIRECT || it.targetGroup != null)
-        }
-
-        val mutation = configTransaction.mutate(
-            reason = "设备策略",
-            reload = reload
-        ) { original ->
-            val side = buildConfig(original, validPlans)
-            side.text to side
-        }
-        if (mutation.isFailure) {
-            return Result.failure(mutation.exceptionOrNull()!!)
-        }
-
-        val side = mutation.getOrThrow().value
-        writeMacRules(side.mac, side.dns).getOrElse { return Result.failure(it) }
-        appliedIps = validPlans.associate {
-            it.policy.id to appliedKey(it.ip, it.ipv6s, it.policy.mode, it.targetGroup)
-        }
-        return Result.success(mutation.getOrThrow().commit)
-    }
-
     override suspend fun renderContribution(base: String): Result<DeviceContribution> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -326,23 +249,12 @@ class DevicePolicyRepositoryImpl(
         }
     }
 
-    /** 纯文本构建，供 ConfigTransaction 在锁内调用。 */
-    private fun buildConfig(original: String, validPlans: List<PolicyRuntime>): DeviceSideEffects {
-        val contribution = buildContribution(original, validPlans)
-        var text = DevicePolicyConfig.normalizeDnsListen(DevicePolicyConfig.strip(original))
-        text = DevicePolicyConfig.injectGroups(text, contribution.groups)
-        text = DevicePolicyConfig.injectSubRules(text, contribution.subRules)
-        text = DevicePolicyConfig.injectListeners(text, contribution.listeners)
-        return DeviceSideEffects(text, contribution.macPolicy, contribution.directDns)
-    }
-
     /** 纯构建配置片段，不写盘。 */
     private fun buildContribution(
         original: String,
         validPlans: List<PolicyRuntime>
     ): DeviceContribution {
-        val baseText = DevicePolicyConfig.normalizeDnsListen(DevicePolicyConfig.strip(original))
-        val globalRules = parseGlobalRules(baseText)
+        val globalRules = parseGlobalRules(original)
         return DevicePolicyCompiler.compile(validPlans, globalRules)
     }
 

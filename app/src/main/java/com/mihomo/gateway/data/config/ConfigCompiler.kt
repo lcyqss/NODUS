@@ -32,13 +32,8 @@ data class DomainContribution(
 
 object ConfigCompiler {
 
-    /** 去掉所有受管块，得到订阅/基础配置。 */
-    fun stripManaged(text: String): String {
-        var base = RuleConfig.strip(text)
-        base = DevicePolicyConfig.strip(base)
-        base = DomainPolicyConfig.strip(base)
-        return base
-    }
+    /** 去掉自定义规则标记块，得到订阅基础配置。 */
+    fun stripManaged(text: String): String = RuleConfig.strip(text)
 
     /**
      * 固定顺序：

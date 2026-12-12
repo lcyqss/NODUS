@@ -127,15 +127,13 @@ object AppContainer {
             neighbors = neighbors,
             shell = shell,
             api = api,
-            configTransaction = configTransaction,
             base = BASE
         )
         domainPolicies = com.mihomo.gateway.data.policy.DomainPolicyRepository(
             settings = settings,
             catalog = nodeCatalog,
             tagRepository = nodeTags,
-            api = api,
-            configTransaction = configTransaction
+            api = api
         )
         configCoordinator = ConfigCoordinator(
             shell = shell,

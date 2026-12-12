@@ -298,28 +298,29 @@ class ProfileRepositoryImpl(
             }
         } else null
 
-        if (compiled != null) {
-            val applied = configTransaction.mutate(
-                reason = "订阅配置",
-                reload = false
-            ) { original ->
-                if (original.trimEnd() != baseText.trimEnd()) {
-                    throw IllegalStateException("配置已被其他操作修改，请重试")
-                }
-                compiled.first to Unit
-            }
-            if (applied.isSuccess) {
-                Log.i(TAG, "config compiled with ${ruleLines.size} rules")
-                devicePolicies.writeSideEffects(compiled.second)
-                    .onFailure { Log.w(TAG, "write policy side effects failed: ${it.message}") }
-            } else {
-                Log.w(TAG, "compile config failed: ${applied.exceptionOrNull()?.message}")
-                applyPoliciesLegacy()
-            }
-        } else {
-            // 编译失败时退回旧的分步写入，保证订阅仍可安装
-            applyPoliciesLegacy()
+        if (compiled == null) {
+            rollback(backup, modeArg, running)
+            return@withLock Result.failure(IllegalStateException("策略编译失败，已回滚"))
         }
+
+        val applied = configTransaction.mutate(
+            reason = "订阅配置",
+            reload = false
+        ) { original ->
+            if (original.trimEnd() != baseText.trimEnd()) {
+                throw IllegalStateException("配置已被其他操作修改，请重试")
+            }
+            compiled.first to Unit
+        }
+        if (applied.isFailure) {
+            rollback(backup, modeArg, running)
+            return@withLock Result.failure(
+                IllegalStateException("配置编译失败，已回滚: ${applied.exceptionOrNull()?.message}")
+            )
+        }
+        Log.i(TAG, "config compiled with ${ruleLines.size} rules")
+        devicePolicies.writeSideEffects(compiled.second)
+            .onFailure { Log.w(TAG, "write policy side effects failed: ${it.message}") }
 
         // 两处注入都只改文件：运行中统一热重载一次，失败回滚
         if (running) {
@@ -350,14 +351,6 @@ class ProfileRepositoryImpl(
         if (!hasMode) {
             shell.run("sed -i '1i mode: $mode' $base/config.yaml", 5_000)
         }
-    }
-
-    private suspend fun applyPoliciesLegacy() {
-        rules.injectOnly().onFailure { Log.w(TAG, "inject rules failed: ${it.message}") }
-        devicePolicies.applyToConfig()
-            .onFailure { Log.w(TAG, "apply device policy failed: ${it.message}") }
-        domainPolicies.applyToConfig()
-            .onFailure { Log.w(TAG, "apply domain policy failed: ${it.message}") }
     }
 
     private suspend fun rollback(backup: String, modeArg: String, wasRunning: Boolean) {

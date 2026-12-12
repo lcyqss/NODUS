@@ -75,7 +75,7 @@ class DomainPolicyViewModel : ViewModel() {
     fun save(policy: DomainPolicy) {
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, message = null)
-            val saved = repo.save(policy, applyNow = false)
+            val saved = repo.save(policy)
             _state.value = _state.value.copy(
                 busy = false,
                 message = if (saved.isFailure) "保存失败: ${saved.exceptionOrNull()?.message}"
@@ -88,7 +88,7 @@ class DomainPolicyViewModel : ViewModel() {
     fun delete(policy: DomainPolicy) {
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true)
-            val deleted = repo.delete(policy.id, applyNow = false)
+            val deleted = repo.delete(policy.id)
             _state.value = _state.value.copy(
                 busy = false,
                 message = if (deleted.isFailure) "删除失败: ${deleted.exceptionOrNull()?.message}"
@@ -100,7 +100,7 @@ class DomainPolicyViewModel : ViewModel() {
     fun setEnabled(policy: DomainPolicy, enabled: Boolean) {
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true)
-            val saved = repo.setEnabled(policy.id, enabled, applyNow = false)
+            val saved = repo.setEnabled(policy.id, enabled)
             _state.value = _state.value.copy(
                 busy = false,
                 message = if (saved.isFailure) "保存失败: ${saved.exceptionOrNull()?.message}"
@@ -112,7 +112,7 @@ class DomainPolicyViewModel : ViewModel() {
     fun move(policy: DomainPolicy, up: Boolean) {
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true)
-            val moved = repo.move(policy.id, up, applyNow = false)
+            val moved = repo.move(policy.id, up)
             _state.value = _state.value.copy(
                 busy = false,
                 message = if (moved.isFailure) "保存失败: ${moved.exceptionOrNull()?.message}"

@@ -3,9 +3,7 @@ package com.mihomo.gateway.data.policy
 import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeInfo
-import com.mihomo.gateway.data.config.ConfigCommit
-import com.mihomo.gateway.data.config.ConfigTransaction
-import com.mihomo.gateway.data.config.DomainPolicyConfig
+import com.mihomo.gateway.data.config.DomainContribution
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.model.DomainPolicy
@@ -18,8 +16,6 @@ import kotlinx.coroutines.withContext
 
 /** 供订阅安装流程调用：只改 config，不触发重载。 */
 interface DomainPolicyApplier {
-    suspend fun applyToConfig(): Result<Unit>
-
     /** 纯构建域名策略片段，供 ConfigCompiler 一次性编译使用。 */
     suspend fun renderContribution(): Result<com.mihomo.gateway.data.config.DomainContribution>
 }
@@ -76,15 +72,14 @@ class DomainPolicyRepository(
     private val settings: SettingsStore,
     private val catalog: NodeCatalogRepository,
     private val tagRepository: NodeTagRepository,
-    private val api: MihomoApi,
-    private val configTransaction: ConfigTransaction
+    private val api: MihomoApi
 ) : DomainPolicyApplier {
 
     suspend fun policies(): List<DomainPolicy> =
         DomainPolicyCodec.decode(settings.settings.first().domainPolicies)
             .sortedBy { it.order }
 
-    suspend fun save(policy: DomainPolicy, applyNow: Boolean = true): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun save(policy: DomainPolicy): Result<String> = withContext(Dispatchers.IO) {
         val cleaned = policy.copy(
             existingTarget = normalizeTarget(policy.existingTarget),
             patterns = policy.patterns
@@ -96,28 +91,25 @@ class DomainPolicyRepository(
         val current = policies()
         val next = mergeDomainPolicies(current, cleaned)
         settings.update { it.copy(domainPolicies = DomainPolicyCodec.encode(next)) }
-        if (!applyNow) return@withContext Result.success("已保存")
-        apply().map { "已应用 ${cleaned.displayName}" }
+        Result.success("已保存")
     }
 
-    suspend fun delete(id: String, applyNow: Boolean = true): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun delete(id: String): Result<String> = withContext(Dispatchers.IO) {
         val current = policies()
         val next = current.filterNot { it.id == id }
             .mapIndexed { index, item -> item.copy(order = index) }
         settings.update { it.copy(domainPolicies = DomainPolicyCodec.encode(next)) }
-        if (!applyNow) return@withContext Result.success("已删除")
-        apply().map { "已删除域名策略" }
+        Result.success("已保存")
     }
 
-    suspend fun setEnabled(id: String, enabled: Boolean, applyNow: Boolean = true): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun setEnabled(id: String, enabled: Boolean): Result<String> = withContext(Dispatchers.IO) {
         val current = policies()
         val next = current.map { if (it.id == id) it.copy(enabled = enabled) else it }
         settings.update { it.copy(domainPolicies = DomainPolicyCodec.encode(next)) }
-        if (!applyNow) return@withContext Result.success("已保存")
-        apply().map { if (enabled) "已启用域名策略" else "已停用域名策略" }
+        Result.success("已保存")
     }
 
-    suspend fun move(id: String, up: Boolean, applyNow: Boolean = true): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun move(id: String, up: Boolean): Result<String> = withContext(Dispatchers.IO) {
         val current = policies().toMutableList()
         val index = current.indexOfFirst { it.id == id }
         if (index < 0) return@withContext Result.failure(IllegalStateException("策略不存在"))
@@ -127,45 +119,7 @@ class DomainPolicyRepository(
         current.add(target, item)
         val next = current.mapIndexed { i, p -> p.copy(order = i) }
         settings.update { it.copy(domainPolicies = DomainPolicyCodec.encode(next)) }
-        if (!applyNow) return@withContext Result.success("顺序已保存")
-        apply().map { "顺序已更新" }
-    }
-
-    suspend fun apply(): Result<String> = withContext(Dispatchers.IO) {
-        applyInternal(reload = true).fold(
-            onSuccess = { commit ->
-                when (commit) {
-                    ConfigCommit.Unchanged -> Result.success("域名策略未变化")
-                    is ConfigCommit.Applied -> Result.success(
-                        if (commit.reloaded) "域名策略已生效" else "已写入配置（内核未运行）"
-                    )
-                }
-            },
-            onFailure = { Result.failure(it) }
-        )
-    }
-
-    /** 订阅安装流程使用：只写配置，不 reload。 */
-    override suspend fun applyToConfig(): Result<Unit> =
-        applyInternal(reload = false).map { Unit }
-
-    private suspend fun applyInternal(reload: Boolean): Result<ConfigCommit> {
-        val contribution = renderContribution().getOrElse {
-            return Result.failure(it)
-        }
-
-        return configTransaction.mutate(
-            reason = "域名策略",
-            reload = reload
-        ) { original ->
-            var text = DomainPolicyConfig.strip(original)
-            if (contribution.rules.isNotEmpty()) {
-                text = DomainPolicyConfig.injectGroups(text, contribution.groups)
-                text = DomainPolicyConfig.injectSubRules(text, contribution.rules)
-                text = DomainPolicyConfig.injectRule(text)
-            }
-            text to Unit
-        }.map { it.commit }
+        Result.success("已保存")
     }
 
     override suspend fun renderContribution(): Result<com.mihomo.gateway.data.config.DomainContribution> =

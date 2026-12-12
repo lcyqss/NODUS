@@ -111,7 +111,7 @@ class DevicePolicyViewModel(
     fun save(policy: DevicePolicy) {
         viewModelScope.launch {
             _busy.value = true
-            val saved = repo.save(policy, applyNow = false)
+            val saved = repo.save(policy)
             if (saved.isFailure) {
                 _message.value = "保存失败: ${saved.exceptionOrNull()?.message}"
             } else {
@@ -129,7 +129,7 @@ class DevicePolicyViewModel(
     fun delete(id: String) {
         viewModelScope.launch {
             _busy.value = true
-            val deleted = repo.delete(id, applyNow = false)
+            val deleted = repo.delete(id)
             if (deleted.isFailure) {
                 _message.value = "删除失败: ${deleted.exceptionOrNull()?.message}"
             } else {
