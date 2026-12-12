@@ -147,33 +147,20 @@ fun DevicePolicyEditorPage(
             }
 
             if (mode != DeviceRoutingMode.DIRECT) {
-            ConditionSection(
-                title = "优先条件",
-                initial = draft.primary.expr,
-                tags = tags,
-                matchCount = matchCount,
-                matchNodes = matchNodes,
-                templates = templates,
-                onSaveTemplate = onSaveTemplate,
-                onDeleteTemplate = onDeleteTemplate,
-                onExprChange = { primaryExpr = it },
-                onInvalidChange = { primaryInvalid = it }
-            )
-            }
-
-            if (mode != DeviceRoutingMode.DIRECT) {
-            ConditionSection(
-                title = "回落条件",
-                initial = draft.fallback.expr,
-                tags = tags,
-                matchCount = matchCount,
-                matchNodes = matchNodes,
-                templates = templates,
-                onSaveTemplate = onSaveTemplate,
-                onDeleteTemplate = onDeleteTemplate,
-                onExprChange = { fallbackExpr = it },
-                onInvalidChange = { fallbackInvalid = it }
-            )
+                SelectorEditor(
+                    primary = primaryExpr,
+                    fallback = fallbackExpr,
+                    tags = tags,
+                    templates = templates,
+                    matchCount = matchCount,
+                    matchNodes = matchNodes,
+                    onPrimaryChange = { primaryExpr = it },
+                    onFallbackChange = { fallbackExpr = it },
+                    onPrimaryInvalid = { primaryInvalid = it },
+                    onFallbackInvalid = { fallbackInvalid = it },
+                    onSaveTemplate = onSaveTemplate,
+                    onDeleteTemplate = onDeleteTemplate
+                )
             }
 
             EditorCard {

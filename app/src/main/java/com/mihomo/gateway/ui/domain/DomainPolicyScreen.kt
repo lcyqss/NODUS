@@ -62,7 +62,7 @@ import com.mihomo.gateway.model.DomainTargetMode
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
 import com.mihomo.gateway.ui.components.TargetPickerDialog
-import com.mihomo.gateway.ui.policy.ConditionSection
+import com.mihomo.gateway.ui.policy.SelectorEditor
 
 @Composable
 fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
@@ -224,13 +224,8 @@ private fun targetSummary(
     }
 }
 
-private fun selectorLabel(expr: TagExpr?, tags: List<NodeTag>): String = when (expr) {
-    null -> "全部节点"
-    is TagExpr.Ref -> tags.firstOrNull { it.id == expr.tagId }?.name ?: "已删除标签"
-    is TagExpr.And -> expr.items.joinToString(" 且 ") { selectorLabel(it, tags) }
-    is TagExpr.Or -> expr.items.joinToString(" 或 ") { selectorLabel(it, tags) }
-    is TagExpr.Not -> "非 " + selectorLabel(expr.item, tags)
-}
+private fun selectorLabel(expr: TagExpr?, tags: List<NodeTag>): String =
+    com.mihomo.gateway.data.tags.TagExprParser.toText(expr, tags).ifBlank { "全部节点" }
 
 
 @Composable
@@ -420,29 +415,14 @@ private fun DomainPolicyEditor(
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("目标：$existingTarget") }
                     } else {
-                        ConditionSection(
-                            title = "优先条件",
-                            initial = primary,
+                        SelectorEditor(
+                            primary = primary,
+                            fallback = fallback,
                             tags = tags,
                             matchCount = { matchNodes(it).size },
                             matchNodes = { matchNodes(it) },
-                            templates = emptyList(),
-                            onSaveTemplate = { _, _ -> },
-                            onDeleteTemplate = { },
-                            onExprChange = { primary = it },
-                            onInvalidChange = { }
-                        )
-                        ConditionSection(
-                            title = "回落条件",
-                            initial = fallback,
-                            tags = tags,
-                            matchCount = { if (fallback == null) 0 else matchNodes(it).size },
-                            matchNodes = { if (fallback == null) emptyList() else matchNodes(it) },
-                            templates = emptyList(),
-                            onSaveTemplate = { _, _ -> },
-                            onDeleteTemplate = { },
-                            onExprChange = { fallback = it },
-                            onInvalidChange = { }
+                            onPrimaryChange = { primary = it },
+                            onFallbackChange = { fallback = it }
                         )
                     }
 
