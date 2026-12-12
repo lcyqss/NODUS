@@ -33,7 +33,23 @@ fi
 grep -q 'fake-ip-ttl:' "$CFG" || sed -i '/^dns:/a\    fake-ip-ttl: 60' "$CFG"
 
 # fallback 改 DoH：UDP 53 经代理容易被节点/UDP 限制拖慢，TLS 443 更稳定
+# 注意：结构化配置里 fallback 是 block list，不能只替换首行，否则会留下
+# 孤立的 "- https://..." 列表项，导致 YAML 解析失败。
 if grep -q '^ *fallback:' "$CFG"; then
-  sed -i 's|^\( *\)fallback:.*|\1fallback: ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]|' "$CFG"
+  awk '
+    function indentof(s) { match(s, /^[[:space:]]*/); return substr(s, 1, RLENGTH) }
+    {
+      if (skip) {
+        if ($0 ~ /^[[:space:]]*-[[:space:]]/) next
+        skip = 0
+      }
+      if ($0 ~ /^[[:space:]]*fallback:/) {
+        print indentof($0) "fallback: [\"https://1.1.1.1/dns-query\", \"https://8.8.8.8/dns-query\"]"
+        skip = 1
+        next
+      }
+      print
+    }
+  ' "$CFG" > "$CFG.tmp" && mv "$CFG.tmp" "$CFG"
 fi
 exit 0
