@@ -55,6 +55,28 @@ class ConfigCompilerTest {
     }
 
     @Test
+    fun `legacy sub rule config is migrated out`() {
+        val legacy = """
+            proxy-groups:
+              - { name: PROXY, type: select, proxies: [a] }
+            rules:
+              - SUB-RULE,(OR,((NETWORK,TCP),(NETWORK,UDP))),domain_policy
+              - DOMAIN-SUFFIX,example.net,DIRECT
+              - MATCH,PROXY
+            sub-rules:
+              domain_policy:
+                - DOMAIN-SUFFIX,old.example,DIRECT
+            proxies:
+              - { name: a, type: ss, server: 1.1.1.1, port: 1, cipher: aes-128-gcm, password: x }
+        """.trimIndent()
+        val compiled = ConfigCompiler.compile(legacy, sections)
+        assertFalse(compiled.contains("SUB-RULE"))
+        assertFalse(compiled.contains("domain_policy"))
+        assertFalse(compiled.contains("old.example"))
+        assertTrue(compiled.contains("DOMAIN-SUFFIX,dom.example,__dom_x"))
+    }
+
+    @Test
     fun `compile is idempotent with same snapshot`() {
         val once = ConfigCompiler.compile(base, sections)
         val twice = ConfigCompiler.compile(once, sections, previousCustomRules = sections.customRuleLines, previousDomainRules = sections.domainRules)
