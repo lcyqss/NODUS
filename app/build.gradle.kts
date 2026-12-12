@@ -20,7 +20,7 @@ android {
         applicationId = "com.mihomo.gateway"
         minSdk = 29
         targetSdk = 35
-        versionCode = 235
+        versionCode = 236
         versionName = "2.63.2"
     }
 

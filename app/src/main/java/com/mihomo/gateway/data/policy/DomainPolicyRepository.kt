@@ -173,31 +173,21 @@ class DomainPolicyRepository(
             val policies = policies().filter { it.enabled }
             val allNodes = runCatching { catalog.nodes() }.getOrElse { emptyList() }
             val allTags = runCatching { tagRepository.allTags(allNodes) }.getOrElse { emptyList() }
-            val groups = mutableListOf<String>()
-            val rules = mutableListOf<String>()
-            policies.forEach { policy ->
-                val target = resolveTarget(policy, allNodes, allTags) ?: return@forEach
-                val policyRules = policy.toPolicyRules(target.name).map { it.toRuleLine() }
-                if (policyRules.isEmpty()) return@forEach
-                if (target.groupLine != null) groups += target.groupLine
-                rules += policyRules
-            }
-            com.mihomo.gateway.data.config.DomainContribution(groups, rules)
+            val resolved = policies.mapNotNull { resolveTarget(it, allNodes, allTags) }
+            DomainPolicyCompiler.compile(resolved)
         }
-
-    private data class ResolvedTarget(val name: String, val groupLine: String?)
 
     private fun resolveTarget(
         policy: DomainPolicy,
         allNodes: List<NodeInfo>,
         allTags: List<NodeTag>
-    ): ResolvedTarget? {
+    ): ResolvedDomainTarget? {
         if (policy.patterns.none { it.value.isNotBlank() }) return null
         return when (policy.mode) {
             DomainTargetMode.EXISTING -> {
                 val name = normalizeTarget(policy.existingTarget)
                 if (name.isBlank() || name.startsWith("__")) null
-                else ResolvedTarget(name, null)
+                else ResolvedDomainTarget(policy, name)
             }
             DomainTargetMode.SELECTOR -> {
                 val primary = allNodes.filter { tagRepository.matches(allTags, policy.primary.expr, it) }
@@ -209,14 +199,10 @@ class DomainPolicyRepository(
                     .filterNot(::isInfoNode)
                     .distinct()
                 if (members.isEmpty()) return null
-                val line = groupLine(policy.groupName, members)
-                ResolvedTarget(policy.groupName, line)
+                ResolvedDomainTarget(policy, policy.groupName, members)
             }
         }
     }
-
-    private fun groupLine(name: String, members: List<String>): String =
-        GroupFactory.render(GroupFactory.domainFallback(name, members))
 
     suspend fun existingTargets(): List<String> = withContext(Dispatchers.IO) {
         val proxies = api.proxies().getOrNull().orEmpty()
