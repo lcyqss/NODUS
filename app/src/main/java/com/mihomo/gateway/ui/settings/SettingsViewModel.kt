@@ -28,6 +28,8 @@ class SettingsViewModel(
     private val profiles: ProfileRepository = AppContainer.profiles,
     private val api: MihomoApi = AppContainer.api,
     private val ruleRepository: RuleRepository = AppContainer.rules,
+    private val configCoordinator: com.mihomo.gateway.data.config.ConfigCoordinator =
+        AppContainer.configCoordinator,
     private val healthChecker: GatewayHealthChecker = AppContainer.health
 ) : ViewModel() {
 
@@ -333,12 +335,8 @@ class SettingsViewModel(
                         .onFailure { throw IllegalStateException("运行模式恢复失败: ${it.message}") }
                     _runtimeMode.value = mode
                 }
-                runCatching { ruleRepository.apply() }
-                    .onFailure { throw IllegalStateException("规则恢复后应用失败: ${it.message}") }
-                runCatching { AppContainer.devicePolicies.apply() }
-                    .onFailure { throw IllegalStateException("设备策略恢复后应用失败: ${it.message}") }
-                runCatching { AppContainer.domainPolicies.apply() }
-                    .onFailure { throw IllegalStateException("域名策略恢复后应用失败: ${it.message}") }
+                configCoordinator.apply("配置恢复")
+                    .onFailure { throw IllegalStateException("配置恢复后应用失败: ${it.message}") }
             }
             _message.value = result.fold(
                 onSuccess = { "配置已恢复" },

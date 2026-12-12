@@ -150,13 +150,15 @@ class DevicePolicyViewModel(
     fun reapply() {
         viewModelScope.launch {
             _busy.value = true
-            repo.apply()
-                .onSuccess {
-                    _message.value = it
-                    _runtime.value = repo.runtime()
-                    _devices.value = repo.devices()
-                }
-                .onFailure { _message.value = "应用失败: ${it.message}" }
+            val applied = applyPolicies()
+            _message.value = applied.fold(
+                { "设备策略已生效" },
+                { "应用失败: ${it.message}" }
+            )
+            if (applied.isSuccess) {
+                _runtime.value = repo.runtime()
+                _devices.value = repo.devices()
+            }
             _busy.value = false
         }
     }
@@ -166,8 +168,10 @@ class DevicePolicyViewModel(
             tagRepo.save(tag)
                 .onSuccess {
                     _tags.value = repo.tags()
-                    _message.value = "标签已保存"
-                    runCatching { AppContainer.domainPolicies.apply() }
+                    _message.value = applyPolicies().fold(
+                        { "标签已保存，策略已重建" },
+                        { "标签已保存，但策略重建失败: ${it.message}" }
+                    )
                 }
                 .onFailure { _message.value = "标签保存失败: ${it.message}" }
         }
@@ -177,8 +181,10 @@ class DevicePolicyViewModel(
         viewModelScope.launch {
             tagRepo.delete(id)
             _tags.value = repo.tags()
-            _message.value = "标签已删除"
-            runCatching { AppContainer.domainPolicies.apply() }
+            _message.value = applyPolicies().fold(
+                { "标签已删除，策略已重建" },
+                { "标签已删除，但策略重建失败: ${it.message}" }
+            )
         }
     }
 
@@ -187,8 +193,10 @@ class DevicePolicyViewModel(
             tagRepo.restoreRegions()
                 .onSuccess {
                     _tags.value = repo.tags()
-                    _message.value = "已恢复默认地区标签"
-                    runCatching { AppContainer.domainPolicies.apply() }
+                    _message.value = applyPolicies().fold(
+                        { "已恢复默认地区标签，策略已重建" },
+                        { "已恢复标签，但策略重建失败: ${it.message}" }
+                    )
                 }
                 .onFailure { _message.value = "恢复失败: ${it.message}" }
         }
@@ -245,7 +253,7 @@ class DevicePolicyViewModel(
                     _backupMessage.value =
                         "已导入 ${summary.policies} 条策略、${summary.tags} 个标签、${summary.templates} 个模板"
                     refresh()
-                    runCatching { repo.apply() }
+                    applyPolicies()
                 }
                 .onFailure { _backupMessage.value = "导入失败: ${it.message}" }
             _busy.value = false
