@@ -116,8 +116,12 @@ class GatewayService : Service() {
         scope.launch {
             delay(60_000L)
             while (isActive) {
-                runCatching { AppContainer.devicePolicies.syncIfNeeded() }
-                    .onFailure { Log.w(TAG, "device policy ip sync: ${it.message}") }
+                val changed = runCatching { AppContainer.devicePolicies.ipSyncNeeded() }
+                    .getOrNull()?.getOrDefault(false) ?: false
+                if (changed) {
+                    runCatching { AppContainer.configCoordinator.apply("设备 IP 变化") }
+                        .onFailure { Log.w(TAG, "device policy ip apply: ${it.message}") }
+                }
                 val seconds = runCatching {
                     AppContainer.settings.settings.first().ipFollowIntervalSec
                 }.getOrDefault(60).coerceAtLeast(300)

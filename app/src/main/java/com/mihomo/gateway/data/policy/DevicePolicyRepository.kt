@@ -80,7 +80,7 @@ interface DevicePolicyRepository : DevicePolicyApplier {
     suspend fun evaluateRouting(): Result<Int>
 
     /** 设备 IP 变化（DHCP 续租/重连）时自动重建规则；无变化返回 false。 */
-    suspend fun syncIfNeeded(): Result<Boolean>
+    suspend fun ipSyncNeeded(): Result<Boolean>
 }
 
 private val IPV4 = Regex("""^(\d{1,3}\.){3}\d{1,3}$""")
@@ -348,11 +348,11 @@ class DevicePolicyRepositoryImpl(
 
     private val syncMutex = Mutex()
 
-    override suspend fun syncIfNeeded(): Result<Boolean> = syncMutex.withLock {
-        syncIfNeededLocked()
+    override suspend fun ipSyncNeeded(): Result<Boolean> = syncMutex.withLock {
+        ipSyncNeededLocked()
     }
 
-    private suspend fun syncIfNeededLocked(): Result<Boolean> = withContext(Dispatchers.IO) {
+    private suspend fun ipSyncNeededLocked(): Result<Boolean> = withContext(Dispatchers.IO) {
         if (DevicePolicyCodec.decode(settings.settings.first().devicePolicies).none { it.enabled }) {
             return@withContext Result.success(false)
         }
@@ -363,13 +363,7 @@ class DevicePolicyRepositoryImpl(
         if (plans.isEmpty()) return@withContext Result.success(false)
         if (appliedIps == null) appliedIps = readAppliedIps()
         val changed = plans.any { appliedIps?.get(it.policy.id) != appliedKey(it.ip, it.ipv6s, it.policy.mode, it.targetGroup) }
-        if (!changed) return@withContext Result.success(false)
-
-        val applied = applyAndReload("设备 IP 变化后重载失败")
-        if (applied.isFailure) {
-            return@withContext Result.failure(applied.exceptionOrNull()!!)
-        }
-        Result.success(true)
+        Result.success(changed)
     }
 
     /** 从现有 config 的 SRC-IP 规则反推已生效的 IP，避免进程重启后误判。 */
