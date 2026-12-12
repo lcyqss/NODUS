@@ -19,6 +19,9 @@ import kotlinx.coroutines.withContext
 /** 供订阅安装流程调用：只改 config，不触发重载。 */
 interface DomainPolicyApplier {
     suspend fun applyToConfig(): Result<Unit>
+
+    /** 纯构建域名策略片段，供 ConfigCompiler 一次性编译使用。 */
+    suspend fun renderContribution(): Result<com.mihomo.gateway.data.config.DomainContribution>
 }
 
 /** 这些是 mihomo 的子规则控制关键字/内置组，不适合作为普通设备目标。 */
@@ -143,18 +146,8 @@ class DomainPolicyRepository(
         applyInternal(reload = false).map { Unit }
 
     private suspend fun applyInternal(reload: Boolean): Result<ConfigCommit> {
-        val policies = policies().filter { it.enabled }
-        val allNodes = runCatching { catalog.nodes() }.getOrElse { emptyList() }
-        val allTags = runCatching { tagRepository.allTags(allNodes) }.getOrElse { emptyList() }
-
-        val groupLines = mutableListOf<String>()
-        val ruleLines = mutableListOf<String>()
-        policies.forEach { policy ->
-            val target = resolveTarget(policy, allNodes, allTags) ?: return@forEach
-            val policyRules = policy.patterns.mapNotNull { it.toRule(target.name) }
-            if (policyRules.isEmpty()) return@forEach
-            if (target.groupLine != null) groupLines += target.groupLine
-            ruleLines += policyRules
+        val contribution = renderContribution().getOrElse {
+            return Result.failure(it)
         }
 
         return configTransaction.mutate(
@@ -162,14 +155,31 @@ class DomainPolicyRepository(
             reload = reload
         ) { original ->
             var text = DomainPolicyConfig.strip(original)
-            if (ruleLines.isNotEmpty()) {
-                text = DomainPolicyConfig.injectGroups(text, groupLines)
-                text = DomainPolicyConfig.injectSubRules(text, ruleLines)
+            if (contribution.rules.isNotEmpty()) {
+                text = DomainPolicyConfig.injectGroups(text, contribution.groups)
+                text = DomainPolicyConfig.injectSubRules(text, contribution.rules)
                 text = DomainPolicyConfig.injectRule(text)
             }
             text to Unit
         }.map { it.commit }
     }
+
+    override suspend fun renderContribution(): Result<com.mihomo.gateway.data.config.DomainContribution> =
+        runCatching {
+            val policies = policies().filter { it.enabled }
+            val allNodes = runCatching { catalog.nodes() }.getOrElse { emptyList() }
+            val allTags = runCatching { tagRepository.allTags(allNodes) }.getOrElse { emptyList() }
+            val groups = mutableListOf<String>()
+            val rules = mutableListOf<String>()
+            policies.forEach { policy ->
+                val target = resolveTarget(policy, allNodes, allTags) ?: return@forEach
+                val policyRules = policy.patterns.mapNotNull { it.toRule(target.name) }
+                if (policyRules.isEmpty()) return@forEach
+                if (target.groupLine != null) groups += target.groupLine
+                rules += policyRules
+            }
+            com.mihomo.gateway.data.config.DomainContribution(groups, rules)
+        }
 
     private data class ResolvedTarget(val name: String, val groupLine: String?)
 

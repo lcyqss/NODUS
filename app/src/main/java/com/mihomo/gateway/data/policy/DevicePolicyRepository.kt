@@ -8,6 +8,7 @@ import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.catalog.DeviceTarget
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeInfo
+import com.mihomo.gateway.data.config.DeviceContribution
 import com.mihomo.gateway.data.config.DevicePolicyConfig
 import com.mihomo.gateway.data.config.ConfigCommit
 import com.mihomo.gateway.data.config.ConfigTransaction
@@ -45,6 +46,12 @@ data class PolicyRuntime(
 /** 供订阅安装流程在写盘后调用：只改 config，不触发重载。 */
 interface DevicePolicyApplier {
     suspend fun applyToConfig(): Result<Unit>
+
+    /** 纯构建配置片段，供 ConfigCompiler 一次性编译使用。 */
+    suspend fun renderContribution(base: String): Result<DeviceContribution>
+
+    /** 写 mac-policy.tsv / direct-dns.txt 等配置外副作用。 */
+    suspend fun writeSideEffects(contribution: DeviceContribution): Result<Unit>
 
     /** 配置被外部回滚后调用，让下一次 sync 重新判断。 */
     fun invalidateAppliedState()
@@ -290,8 +297,35 @@ class DevicePolicyRepositoryImpl(
         return Result.success(mutation.getOrThrow().commit)
     }
 
+    override suspend fun renderContribution(base: String): Result<DeviceContribution> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val validPlans = runtime().filter {
+                    it.policy.enabled &&
+                        (it.policy.mode == DeviceRoutingMode.DIRECT || it.targetGroup != null)
+                }
+                buildContribution(base, validPlans)
+            }
+        }
+
+    override suspend fun writeSideEffects(contribution: DeviceContribution): Result<Unit> =
+        writeMacRules(contribution.macPolicy, contribution.directDns)
+
     /** 纯文本构建，供 ConfigTransaction 在锁内调用。 */
     private fun buildConfig(original: String, validPlans: List<PolicyRuntime>): DeviceSideEffects {
+        val contribution = buildContribution(original, validPlans)
+        var text = DevicePolicyConfig.normalizeDnsListen(DevicePolicyConfig.strip(original))
+        text = DevicePolicyConfig.injectGroups(text, contribution.groups)
+        text = DevicePolicyConfig.injectSubRules(text, contribution.subRules)
+        text = DevicePolicyConfig.injectListeners(text, contribution.listeners)
+        return DeviceSideEffects(text, contribution.macPolicy, contribution.directDns)
+    }
+
+    /** 纯构建配置片段，不写盘。 */
+    private fun buildContribution(
+        original: String,
+        validPlans: List<PolicyRuntime>
+    ): DeviceContribution {
         val groups = mutableListOf<String>()
         val subRules = mutableListOf<Pair<String, List<String>>>()
         val listeners = mutableListOf<String>()
@@ -333,11 +367,13 @@ class DevicePolicyRepositoryImpl(
                 .append('\t').append(plan.ip.orEmpty()).append('\n')
         }
 
-        var text = baseText
-        text = DevicePolicyConfig.injectGroups(text, groups)
-        text = DevicePolicyConfig.injectSubRules(text, subRules)
-        text = DevicePolicyConfig.injectListeners(text, listeners)
-        return DeviceSideEffects(text, macLines.toString(), directDns.toString())
+        return DeviceContribution(
+            groups = groups,
+            subRules = subRules,
+            listeners = listeners,
+            macPolicy = macLines.toString(),
+            directDns = directDns.toString()
+        )
     }
 
     private val syncMutex = Mutex()

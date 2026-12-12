@@ -6,6 +6,9 @@ import android.util.Log
 import com.mihomo.gateway.core.CoreInstaller
 import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.config.ConfigCompiler
+import com.mihomo.gateway.data.config.ConfigTransaction
+import com.mihomo.gateway.data.config.ManagedSections
 import com.mihomo.gateway.data.policy.DevicePolicyApplier
 import com.mihomo.gateway.data.policy.DomainPolicyApplier
 import com.mihomo.gateway.data.store.SettingsStore
@@ -59,6 +62,7 @@ class ProfileRepositoryImpl(
     private val rules: RuleRepository,
     private val devicePolicies: DevicePolicyApplier,
     private val domainPolicies: DomainPolicyApplier,
+    private val configTransaction: ConfigTransaction,
     private val base: String = AppConfig.BASE_DIR
 ) : ProfileRepository {
 
@@ -270,12 +274,50 @@ class ProfileRepositoryImpl(
             return@withLock Result.failure(IllegalStateException("新配置无法启动，已回滚"))
         }
 
-        // 先写自定义规则，再写设备策略（设备规则必须排在自定义规则之前）
-        rules.injectOnly().onFailure { Log.w(TAG, "inject rules failed: ${it.message}") }
-        devicePolicies.applyToConfig()
-            .onFailure { Log.w(TAG, "apply device policy failed: ${it.message}") }
-        domainPolicies.applyToConfig()
-            .onFailure { Log.w(TAG, "apply domain policy failed: ${it.message}") }
+        // 自定义规则 / 设备策略 / 域名策略统一编译进配置
+        val baseText = shell.run("cat $base/config.yaml 2>/dev/null", 20_000).stdout
+        val ruleLines = rules.rules.value.filter { it.enabled }.map { it.toRuleLine() }
+        val compiled = if (baseText.isNotBlank()) {
+            val baseWithRules = RuleConfig.inject(baseText, ruleLines)
+            val device = devicePolicies.renderContribution(baseWithRules)
+            val domain = domainPolicies.renderContribution()
+            if (device.isSuccess && domain.isSuccess) {
+                val sections = ManagedSections(
+                    customRuleLines = ruleLines,
+                    deviceGroups = device.getOrThrow().groups,
+                    deviceSubRules = device.getOrThrow().subRules,
+                    deviceListeners = device.getOrThrow().listeners,
+                    domainGroups = domain.getOrThrow().groups,
+                    domainRules = domain.getOrThrow().rules
+                )
+                ConfigCompiler.compile(baseText, sections) to device.getOrThrow()
+            } else {
+                null
+            }
+        } else null
+
+        if (compiled != null) {
+            val applied = configTransaction.mutate(
+                reason = "订阅配置",
+                reload = false
+            ) { original ->
+                if (original.trimEnd() != baseText.trimEnd()) {
+                    throw IllegalStateException("配置已被其他操作修改，请重试")
+                }
+                compiled.first to Unit
+            }
+            if (applied.isSuccess) {
+                Log.i(TAG, "config compiled with ${ruleLines.size} rules")
+                devicePolicies.writeSideEffects(compiled.second)
+                    .onFailure { Log.w(TAG, "write policy side effects failed: ${it.message}") }
+            } else {
+                Log.w(TAG, "compile config failed: ${applied.exceptionOrNull()?.message}")
+                applyPoliciesLegacy()
+            }
+        } else {
+            // 编译失败时退回旧的分步写入，保证订阅仍可安装
+            applyPoliciesLegacy()
+        }
 
         // 两处注入都只改文件：运行中统一热重载一次，失败回滚
         if (running) {
@@ -306,6 +348,14 @@ class ProfileRepositoryImpl(
         if (!hasMode) {
             shell.run("sed -i '1i mode: $mode' $base/config.yaml", 5_000)
         }
+    }
+
+    private suspend fun applyPoliciesLegacy() {
+        rules.injectOnly().onFailure { Log.w(TAG, "inject rules failed: ${it.message}") }
+        devicePolicies.applyToConfig()
+            .onFailure { Log.w(TAG, "apply device policy failed: ${it.message}") }
+        domainPolicies.applyToConfig()
+            .onFailure { Log.w(TAG, "apply domain policy failed: ${it.message}") }
     }
 
     private suspend fun rollback(backup: String, modeArg: String, wasRunning: Boolean) {

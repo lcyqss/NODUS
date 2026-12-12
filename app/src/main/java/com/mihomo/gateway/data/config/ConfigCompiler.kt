@@ -17,6 +17,19 @@ data class ManagedSections(
     val domainRules: List<String> = emptyList()
 )
 
+data class DeviceContribution(
+    val groups: List<String> = emptyList(),
+    val subRules: List<Pair<String, List<String>>> = emptyList(),
+    val listeners: List<String> = emptyList(),
+    val macPolicy: String = "",
+    val directDns: String = ""
+)
+
+data class DomainContribution(
+    val groups: List<String> = emptyList(),
+    val rules: List<String> = emptyList()
+)
+
 object ConfigCompiler {
 
     /** 去掉所有受管块，得到订阅/基础配置。 */

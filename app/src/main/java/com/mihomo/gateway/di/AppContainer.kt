@@ -145,6 +145,7 @@ object AppContainer {
             rules = rules,
             devicePolicies = devicePolicies,
             domainPolicies = domainPolicies,
+            configTransaction = configTransaction,
             base = BASE
         )
     }
