@@ -59,6 +59,7 @@ import com.mihomo.gateway.model.DeviceRoutingMode
 import com.mihomo.gateway.model.DeviceSelector
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
+import com.mihomo.gateway.ui.components.PolicyCard as SharedPolicyCard
 import com.mihomo.gateway.ui.components.PolicyCountChip
 import com.mihomo.gateway.ui.icons.GwIcon
 import kotlinx.coroutines.delay
@@ -252,7 +253,7 @@ fun DevicePolicyScreen(
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(policies, key = { it.id }) { policy ->
-                    PolicyCard(
+                    DevicePolicyCard(
                         policy = policy,
                         runtime = runtimeById[policy.id],
                         tags = tags,
@@ -455,7 +456,7 @@ private fun TinySwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun PolicyCard(
+private fun DevicePolicyCard(
     policy: DevicePolicy,
     runtime: PolicyRuntime?,
     tags: List<NodeTag>,
@@ -463,79 +464,28 @@ private fun PolicyCard(
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit
 ) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .alpha(if (policy.enabled) 1f else 0.55f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (policy.enabled) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline
-                    )
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                policy.label.ifBlank { policy.mac.ifBlank { "未选择设备" } },
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!policy.enabled) {
-                Spacer(Modifier.width(6.dp))
-                Text("已停用", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
-            }
-            if (duplicate) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "重复 MAC",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.10f))
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            TinySwitch(checked = policy.enabled, onCheckedChange = onToggle)
-            Spacer(Modifier.width(6.dp))
-            Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.outline)
+    val detail = buildString {
+        append(if (policy.mac.isBlank()) "未绑定 MAC" else policy.mac)
+        runtime?.let { rt ->
+            if (rt.ip != null) append(" · ").append(rt.ip)
+            if (rt.ipv6 != null) append(" · ").append(rt.ipv6)
+            append(" · 主 ").append(rt.primaryNodes.size).append(" / 回落 ").append(rt.fallbackNodes.size).append(" 节点")
         }
-        Text(
-            selectorText(policy.primary, tags) + " → " + selectorText(policy.fallback, tags),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary
-        )
-        Text(
-            buildString {
-                append(if (policy.mac.isBlank()) "未绑定 MAC" else policy.mac)
-                runtime?.let { rt ->
-                    if (rt.ip != null) append(" · ").append(rt.ip)
-                    if (rt.ipv6 != null) append(" · ").append(rt.ipv6)
-                }
-                runtime?.let { rt ->
-                    append(" · 主 ").append(rt.primaryNodes.size).append(" / 回落 ").append(rt.fallbackNodes.size).append(" 节点")
-                }
-                if (policy.maxDelayMs > 0) append(" · ≤").append(policy.maxDelayMs).append("ms")
-                if (policy.scheduleIntervalSec > 0) append(" · 间隔 ").append(policy.scheduleIntervalSec).append("s")
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        runtime?.error?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        }
+        if (policy.maxDelayMs > 0) append(" · ≤").append(policy.maxDelayMs).append("ms")
+        if (policy.scheduleIntervalSec > 0) append(" · 间隔 ").append(policy.scheduleIntervalSec).append("s")
     }
+    SharedPolicyCard(
+        title = policy.label.ifBlank { policy.mac.ifBlank { "未选择设备" } },
+        subtitle = selectorText(policy.primary, tags) + " → " + selectorText(policy.fallback, tags),
+        detail = detail,
+        enabled = policy.enabled,
+        onToggle = onToggle,
+        onClick = onClick,
+        badge = if (duplicate) "重复 MAC" else null,
+        badgeIsError = duplicate,
+        warning = runtime?.error,
+        switch = { checked, onChange -> TinySwitch(checked, onChange) }
+    )
 }
 
 private fun selectorText(selector: DeviceSelector, tags: List<NodeTag>): String {

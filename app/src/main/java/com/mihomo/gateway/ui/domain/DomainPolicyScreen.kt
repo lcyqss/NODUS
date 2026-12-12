@@ -1,5 +1,6 @@
 package com.mihomo.gateway.ui.domain
 
+import com.mihomo.gateway.ui.components.PolicyCard as SharedPolicyCard
 import com.mihomo.gateway.ui.components.PolicyCountChip
 import com.mihomo.gateway.ui.components.PolicySmallAction
 
