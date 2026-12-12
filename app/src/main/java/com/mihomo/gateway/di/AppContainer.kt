@@ -13,6 +13,7 @@ import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.api.MihomoApiImpl
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeCatalogRepositoryImpl
+import com.mihomo.gateway.data.config.ConfigCoordinator
 import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.policy.DevicePolicyRepository
 import com.mihomo.gateway.data.policy.DevicePolicyRepositoryImpl
@@ -55,6 +56,8 @@ object AppContainer {
     lateinit var api: MihomoApi
         private set
     lateinit var configTransaction: ConfigTransaction
+        private set
+    lateinit var configCoordinator: ConfigCoordinator
         private set
     lateinit var gateway: GatewayController
         private set
@@ -133,6 +136,14 @@ object AppContainer {
             tagRepository = nodeTags,
             api = api,
             configTransaction = configTransaction
+        )
+        configCoordinator = ConfigCoordinator(
+            shell = shell,
+            rules = rules,
+            devicePolicies = devicePolicies,
+            domainPolicies = domainPolicies,
+            transaction = configTransaction,
+            base = BASE
         )
         geoData = GeoDataRepositoryImpl(app, shell, base = BASE)
         coreUpdates = CoreUpdateRepositoryImpl(app)

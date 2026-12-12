@@ -40,6 +40,9 @@ interface RuleRepository {
 
     /** 与订阅自带规则重复（同类型同内容）的规则 key 集合。 */
     suspend fun conflicts(): Set<String>
+
+    /** 由统一 ConfigCoordinator 写入后，同步「已应用」快照。 */
+    fun markApplied()
 }
 
 class RuleRepositoryImpl(
@@ -121,6 +124,13 @@ class RuleRepositoryImpl(
         ) { current ->
             RuleConfig.inject(current, enabled.map { it.toRuleLine() }) to Unit
         }.map { Unit }
+    }
+
+    override fun markApplied() {
+        _applyState.value = RulesApplyState(
+            generation = _applyState.value.generation + 1,
+            rules = store.rules.value
+        )
     }
 
     override suspend fun conflicts(): Set<String> {
