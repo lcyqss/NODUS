@@ -1,5 +1,8 @@
 package com.mihomo.gateway.ui.domain
 
+import com.mihomo.gateway.ui.components.PolicyCountChip
+import com.mihomo.gateway.ui.components.PolicySmallAction
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +61,7 @@ import com.mihomo.gateway.model.DomainPolicyConflicts
 import com.mihomo.gateway.model.DomainTargetMode
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
+import com.mihomo.gateway.ui.components.TargetPickerDialog
 import com.mihomo.gateway.ui.policy.ConditionSection
 
 @Composable
@@ -84,8 +88,8 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
         ) {
             Column(Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CountChip("${state.policies.size} 条策略")
-                    CountChip("${state.policies.count { it.enabled }} 条启用", highlighted = true)
+                    PolicyCountChip("${state.policies.size} 条策略")
+                    PolicyCountChip("${state.policies.count { it.enabled }} 条启用", highlighted = true)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -228,22 +232,6 @@ private fun selectorLabel(expr: TagExpr?, tags: List<NodeTag>): String = when (e
     is TagExpr.Not -> "非 " + selectorLabel(expr.item, tags)
 }
 
-@Composable
-private fun CountChip(text: String, highlighted: Boolean = false) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelSmall,
-        color = if (highlighted) MaterialTheme.colorScheme.primary
-        else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(
-                if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                else MaterialTheme.colorScheme.surfaceVariant
-            )
-            .padding(horizontal = 8.dp, vertical = 3.dp)
-    )
-}
 
 @Composable
 private fun DomainPolicyListCard(
@@ -321,27 +309,14 @@ private fun DomainPolicyListCard(
         }
         Spacer(Modifier.height(2.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            SmallAction("上移", onClick = onMoveUp)
-            SmallAction("下移", onClick = onMoveDown)
+            PolicySmallAction("上移", onClick = onMoveUp)
+            PolicySmallAction("下移", onClick = onMoveDown)
             Spacer(Modifier.weight(1f))
-            SmallAction("删除", onClick = onDelete, error = true)
+            PolicySmallAction("删除", onClick = onDelete, error = true)
         }
     }
 }
 
-@Composable
-private fun SmallAction(text: String, error: Boolean = false, onClick: () -> Unit) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium,
-        color = if (error) MaterialTheme.colorScheme.error
-        else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-    )
-}
 
 @Composable
 private fun DomainPolicyEditor(
@@ -532,7 +507,7 @@ private fun DomainPolicyEditor(
     }
 
     if (showTargets) {
-        TargetPicker(
+        TargetPickerDialog(
             targets = targets,
             current = existingTarget,
             onPick = {
@@ -598,47 +573,3 @@ private fun PatternKindChip(kind: DomainMatchKind, onChange: (DomainMatchKind) -
     }
 }
 
-@Composable
-private fun TargetPicker(
-    targets: List<String>,
-    current: String,
-    onPick: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var query by remember { mutableStateOf("") }
-    val filtered = remember(targets, query) {
-        if (query.isBlank()) targets else targets.filter { it.contains(query, true) }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("选择目标") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("搜索策略或节点") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Column(
-                    Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())
-                ) {
-                    filtered.forEach { item ->
-                        TextButton(
-                            onClick = { onPick(item) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                item + if (item == current) "（当前）" else "",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
-    )
-}

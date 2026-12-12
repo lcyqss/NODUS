@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.model.CustomRule
 import com.mihomo.gateway.model.RuleKind
 import com.mihomo.gateway.ui.components.SearchBar
+import com.mihomo.gateway.ui.components.TargetPickerDialog
 @Composable
 internal fun AddSheet(onManual: () -> Unit, onTemplate: (String) -> Unit) {
     Column(
@@ -238,72 +239,3 @@ internal fun AddRuleDialog(
     }
 }
 
-@Composable
-private fun TargetPickerDialog(
-    targets: List<String>,
-    current: String,
-    onPick: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var query by remember { mutableStateOf("") }
-    val filtered = remember(targets, query, current) {
-        val others = targets.filter { it != current }
-        if (query.isBlank()) {
-            listOf(current) + others
-        } else {
-            listOf(current).filter { it.contains(query, true) } +
-                others.filter { it.contains(query, true) }
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("选择目标策略") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SearchBar(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = "搜索策略或节点名"
-                )
-                LazyColumn(
-                    Modifier.heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    items(filtered) { item ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    if (item == current) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                                    else Color.Transparent
-                                )
-                                .clickable { onPick(item) }
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                item,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (item == current) {
-                                Text(
-                                    "当前",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        }
-    )
-}

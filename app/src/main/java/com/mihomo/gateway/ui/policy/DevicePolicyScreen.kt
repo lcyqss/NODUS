@@ -59,6 +59,7 @@ import com.mihomo.gateway.model.DeviceRoutingMode
 import com.mihomo.gateway.model.DeviceSelector
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
+import com.mihomo.gateway.ui.components.PolicyCountChip
 import com.mihomo.gateway.ui.icons.GwIcon
 import kotlinx.coroutines.delay
 import java.util.UUID
@@ -189,8 +190,8 @@ fun DevicePolicyScreen(
         ) {
             Column(Modifier.weight(1f)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CountChip("${policies.size} 条策略")
-                        CountChip("${policies.count { it.enabled }} 条启用", highlighted = true)
+                        PolicyCountChip("${policies.size} 条策略")
+                        PolicyCountChip("${policies.count { it.enabled }} 条启用", highlighted = true)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -269,22 +270,6 @@ fun DevicePolicyScreen(
     }
 }
 
-@Composable
-private fun CountChip(text: String, highlighted: Boolean = false) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelSmall,
-        color = if (highlighted) MaterialTheme.colorScheme.primary
-        else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(
-                if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                else MaterialTheme.colorScheme.surfaceVariant
-            )
-            .padding(horizontal = 8.dp, vertical = 3.dp)
-    )
-}
 
 @Composable
 private fun BackupDialog(vm: DevicePolicyViewModel, onDismiss: () -> Unit) {
