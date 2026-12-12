@@ -1,7 +1,5 @@
 package com.mihomo.gateway.data.config
 
-import com.mihomo.gateway.data.repo.RuleConfig
-
 /**
  * 受管配置片段的唯一编排点。
  *
@@ -32,15 +30,13 @@ data class DomainContribution(
 
 object ConfigCompiler {
 
-    /** 去掉自定义规则标记块，得到订阅基础配置。 */
-    fun stripManaged(text: String): String = RuleConfig.strip(text)
-
     /**
      * 固定顺序：
-     * 设备组/子规则/listener → 域名组/子规则/入口规则 → 自定义规则。
+     * 域名入口规则 → 自定义规则 → 订阅规则。
      */
-    fun compile(base: String, sections: ManagedSections): String {
-        val rendered = ConfigDocument.compile(base, sections)
-        return RuleConfig.inject(rendered, sections.customRuleLines)
-    }
+    fun compile(
+        base: String,
+        sections: ManagedSections,
+        previousCustomRules: List<String> = emptyList()
+    ): String = ConfigDocument.compile(base, sections, previousCustomRules)
 }

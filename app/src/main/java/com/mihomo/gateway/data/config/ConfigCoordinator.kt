@@ -6,8 +6,8 @@ import com.mihomo.gateway.data.policy.DevicePolicyApplier
 import com.mihomo.gateway.data.policy.PolicyRuleCompiler
 import com.mihomo.gateway.data.policy.toPolicyRule
 import com.mihomo.gateway.data.policy.DomainPolicyApplier
-import com.mihomo.gateway.data.repo.RuleConfig
 import com.mihomo.gateway.data.repo.RuleRepository
+import com.mihomo.gateway.data.store.RuleSnapshotStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -22,6 +22,7 @@ class ConfigCoordinator(
     private val devicePolicies: DevicePolicyApplier,
     private val domainPolicies: DomainPolicyApplier,
     private val transaction: ConfigTransaction,
+    private val snapshot: RuleSnapshotStore,
     private val base: String = AppConfig.BASE_DIR
 ) {
 
@@ -32,7 +33,8 @@ class ConfigCoordinator(
         }
 
         val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
-        val baseWithRules = RuleConfig.inject(current, ruleLines)
+        val previousRules = snapshot.read()
+        val baseWithRules = ConfigDocument.withCustomRules(current, previousRules, ruleLines)
         val device = devicePolicies.renderContribution(baseWithRules).getOrElse {
             return@withContext Result.failure(it)
         }
@@ -49,7 +51,8 @@ class ConfigCoordinator(
                 deviceListeners = device.listeners,
                 domainGroups = domain.groups,
                 domainRules = domain.rules
-            )
+            ),
+            previousCustomRules = previousRules
         )
 
         val applied = transaction.mutate(
@@ -70,6 +73,7 @@ class ConfigCoordinator(
             return@withContext Result.failure(it)
         }
         runCatching { devicePolicies.markApplied() }
+        snapshot.write(ruleLines)
         Result.success(applied.getOrThrow().commit)
     }
 }

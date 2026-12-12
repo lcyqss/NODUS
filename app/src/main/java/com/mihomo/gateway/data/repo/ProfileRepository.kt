@@ -7,8 +7,10 @@ import com.mihomo.gateway.core.CoreInstaller
 import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.config.ConfigCompiler
+import com.mihomo.gateway.data.config.ConfigDocument
 import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.config.ManagedSections
+import com.mihomo.gateway.data.store.RuleSnapshotStore
 import com.mihomo.gateway.data.policy.DevicePolicyApplier
 import com.mihomo.gateway.data.policy.DomainPolicyApplier
 import com.mihomo.gateway.data.policy.PolicyRuleCompiler
@@ -65,6 +67,7 @@ class ProfileRepositoryImpl(
     private val devicePolicies: DevicePolicyApplier,
     private val domainPolicies: DomainPolicyApplier,
     private val configTransaction: ConfigTransaction,
+    private val snapshot: RuleSnapshotStore,
     private val base: String = AppConfig.BASE_DIR
 ) : ProfileRepository {
 
@@ -279,8 +282,9 @@ class ProfileRepositoryImpl(
         // 自定义规则 / 设备策略 / 域名策略统一编译进配置
         val baseText = shell.run("cat $base/config.yaml 2>/dev/null", 20_000).stdout
         val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
+        val previousRules = snapshot.read()
         val compiled = if (baseText.isNotBlank()) {
-            val baseWithRules = RuleConfig.inject(baseText, ruleLines)
+            val baseWithRules = ConfigDocument.withCustomRules(baseText, previousRules, ruleLines)
             val device = devicePolicies.renderContribution(baseWithRules)
             val domain = domainPolicies.renderContribution()
             if (device.isSuccess && domain.isSuccess) {
@@ -292,7 +296,7 @@ class ProfileRepositoryImpl(
                     domainGroups = domain.getOrThrow().groups,
                     domainRules = domain.getOrThrow().rules
                 )
-                ConfigCompiler.compile(baseText, sections) to device.getOrThrow()
+                ConfigCompiler.compile(baseText, sections, previousRules) to device.getOrThrow()
             } else {
                 null
             }

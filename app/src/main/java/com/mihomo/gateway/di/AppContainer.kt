@@ -32,6 +32,7 @@ import com.mihomo.gateway.data.repo.ProfileRepository
 import com.mihomo.gateway.data.repo.ProfileRepositoryImpl
 import com.mihomo.gateway.data.repo.RuleRepository
 import com.mihomo.gateway.data.repo.RuleRepositoryImpl
+import com.mihomo.gateway.data.store.RuleSnapshotStore
 import com.mihomo.gateway.data.store.RuleStore
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.store.SettingsStoreImpl
@@ -58,6 +59,8 @@ object AppContainer {
     lateinit var configTransaction: ConfigTransaction
         private set
     lateinit var configCoordinator: ConfigCoordinator
+        private set
+    lateinit var ruleSnapshot: RuleSnapshotStore
         private set
     lateinit var gateway: GatewayController
         private set
@@ -102,17 +105,16 @@ object AppContainer {
         shell = ShellExecutorImpl()
         api = MihomoApiImpl(secret = SECRET)
         configTransaction = ConfigTransaction(app, shell, api, BASE)
+        ruleSnapshot = RuleSnapshotStore(app)
         gateway = GatewayControllerImpl(shell, api, configTransaction, base = BASE)
         settings = SettingsStoreImpl(app)
         core = AssetInstaller(app, shell, base = BASE)
         health = GatewayHealthChecker(shell, api)
         neighbors = NeighborResolver(shell)
         rules = RuleRepositoryImpl(
-            shell = shell,
             api = api,
             store = RuleStore(app),
-            configTransaction = configTransaction,
-            base = BASE
+            snapshot = ruleSnapshot
         )
         nodeCatalog = NodeCatalogRepositoryImpl(app, settings)
         nodeTags = NodeTagRepositoryImpl(settings)
@@ -141,6 +143,7 @@ object AppContainer {
             devicePolicies = devicePolicies,
             domainPolicies = domainPolicies,
             transaction = configTransaction,
+            snapshot = ruleSnapshot,
             base = BASE
         )
         geoData = GeoDataRepositoryImpl(app, shell, base = BASE)
@@ -155,6 +158,7 @@ object AppContainer {
             devicePolicies = devicePolicies,
             domainPolicies = domainPolicies,
             configTransaction = configTransaction,
+            snapshot = ruleSnapshot,
             base = BASE
         )
     }

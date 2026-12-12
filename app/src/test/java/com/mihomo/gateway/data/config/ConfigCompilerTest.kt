@@ -1,6 +1,7 @@
 package com.mihomo.gateway.data.config
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,34 +29,34 @@ class ConfigCompilerTest {
     )
 
     @Test
-    fun `compile orders managed blocks deterministically`() {
+    fun `compile orders domain before custom and keeps subscription rules`() {
         val compiled = ConfigCompiler.compile(base, sections)
-
         assertTrue(compiled.contains("__dev_x"))
         assertTrue(compiled.contains("devrule_x"))
         assertTrue(compiled.contains("domain_policy:"))
         assertTrue(compiled.contains("__dom_x"))
-        assertTrue(compiled.contains("custom.example"))
 
         val domainRule = compiled.indexOf("SUB-RULE,(OR,((NETWORK,TCP),(NETWORK,UDP))),domain_policy")
-        val custom = compiled.indexOf("# >>> custom rules")
+        val custom = compiled.indexOf("DOMAIN-SUFFIX,custom.example")
+        val subscription = compiled.indexOf("DOMAIN-SUFFIX,example.net")
         assertTrue(domainRule in 0 until custom)
+        assertTrue(custom in 0 until subscription)
+        assertFalse(compiled.contains("# >>> custom rules"))
     }
 
     @Test
-    fun `compile is idempotent after stripping managed blocks`() {
+    fun `snapshot removes previous custom rules`() {
         val once = ConfigCompiler.compile(base, sections)
-        val twice = ConfigCompiler.compile(ConfigCompiler.stripManaged(once), sections)
-        assertEquals(once.trimEnd(), twice.trimEnd())
+        val next = sections.copy(customRuleLines = listOf("DOMAIN-SUFFIX,new.example,DIRECT"))
+        val twice = ConfigCompiler.compile(once, next, previousCustomRules = sections.customRuleLines)
+        assertFalse(twice.contains("custom.example"))
+        assertTrue(twice.contains("new.example"))
     }
 
     @Test
-    fun `strip removes all managed markers`() {
-        val compiled = ConfigCompiler.compile(base, sections)
-        val stripped = ConfigCompiler.stripManaged(compiled)
-        assertTrue(!stripped.contains("domain policy"))
-        assertTrue(!stripped.contains("device policy"))
-        assertTrue(!stripped.contains("custom rules"))
-        assertTrue(stripped.contains("MATCH,PROXY"))
+    fun `compile is idempotent with same snapshot`() {
+        val once = ConfigCompiler.compile(base, sections)
+        val twice = ConfigCompiler.compile(once, sections, previousCustomRules = sections.customRuleLines)
+        assertEquals(once.trimEnd(), twice.trimEnd())
     }
 }

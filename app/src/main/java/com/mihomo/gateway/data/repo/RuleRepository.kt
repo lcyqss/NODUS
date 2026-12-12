@@ -1,9 +1,7 @@
 package com.mihomo.gateway.data.repo
 
-import com.mihomo.gateway.core.AppConfig
-import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.data.api.MihomoApi
-import com.mihomo.gateway.data.config.ConfigTransaction
+import com.mihomo.gateway.data.store.RuleSnapshotStore
 import com.mihomo.gateway.data.store.RuleStore
 import com.mihomo.gateway.model.CustomRule
 import com.mihomo.gateway.model.RuleKind
@@ -39,11 +37,9 @@ interface RuleRepository {
 }
 
 class RuleRepositoryImpl(
-    private val shell: ShellExecutor,
     private val api: MihomoApi,
     private val store: RuleStore,
-    private val configTransaction: ConfigTransaction,
-    private val base: String = AppConfig.BASE_DIR
+    private val snapshot: RuleSnapshotStore
 ) : RuleRepository {
 
     override val rules: StateFlow<List<CustomRule>> = store.rules
@@ -74,20 +70,7 @@ class RuleRepositoryImpl(
         store.move(id, up)
     }
 
-    override suspend fun appliedRuleLines(): List<String> = withContext(Dispatchers.IO) {
-        val text = shell.run("cat $base/config.yaml 2>/dev/null").stdout
-        val lines = mutableListOf<String>()
-        var inside = false
-        text.lineSequence().forEach { raw ->
-            val line = raw.trim()
-            when {
-                line == RuleConfig.MARK_START -> inside = true
-                line == RuleConfig.MARK_END -> inside = false
-                inside && line.startsWith("- ") -> lines += line.removePrefix("- ").trim()
-            }
-        }
-        lines
-    }
+    override suspend fun appliedRuleLines(): List<String> = snapshot.read()
 
     override fun markApplied() {
         _applyState.value = RulesApplyState(
@@ -126,54 +109,3 @@ class RuleRepositoryImpl(
 
 }
 
-object RuleConfig {
-    const val MARK_START = "# >>> custom rules"
-    const val MARK_END = "# <<< custom rules"
-
-    /** 移除自定义规则标记块，返回基础配置文本。 */
-    fun strip(original: String): String {
-        val kept = mutableListOf<String>()
-        var skipping = false
-        original.lineSequence().forEach { line ->
-            val trimmed = line.trim()
-            when {
-                trimmed == MARK_START -> skipping = true
-                trimmed == MARK_END -> skipping = false
-                !skipping -> kept.add(line)
-            }
-        }
-        return kept.joinToString("\n")
-    }
-
-    /** 把自定义规则插入 `rules:` 之后，移除旧的标记块。 */
-    fun inject(original: String, ruleLines: List<String>): String {
-        val kept = strip(original).lines().toMutableList()
-
-        // 设备策略的 SRC-IP 规则必须保持在最前；域名策略的 SUB-RULE 次之；
-        // 自定义规则插在它们之后，避免覆盖域名策略优先级。
-        val domainRule = kept.indexOfFirst {
-            it.trimStart().startsWith("- SUB-RULE") && it.contains("domain_policy")
-        }
-        val rulesIndex = when {
-            domainRule >= 0 -> domainRule
-            else -> kept.indexOfFirst { it.trimEnd() == "rules:" }
-        }
-
-        // 与订阅现有 rules 的缩进保持一致，否则 YAML 解析失败
-        val firstRule = kept.drop(rulesIndex + 1)
-            .firstOrNull { it.trimStart().startsWith("- ") }
-        val indent = firstRule?.takeWhile { it == ' ' } ?: "  "
-
-        val block = buildList {
-            add("$indent$MARK_START")
-            ruleLines.forEach { add("$indent- $it") }
-            add("$indent$MARK_END")
-        }
-        return if (rulesIndex >= 0) {
-            kept.addAll(rulesIndex + 1, block)
-            kept.joinToString("\n")
-        } else {
-            (kept + "rules:" + block).joinToString("\n")
-        }
-    }
-}
