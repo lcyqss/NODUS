@@ -67,6 +67,7 @@ class ConfigCoordinator(
         devicePolicies.writeSideEffects(device).getOrElse {
             return@withContext Result.failure(it)
         }
+        runCatching { devicePolicies.markApplied() }
         Result.success(applied.getOrThrow().commit)
     }
 }

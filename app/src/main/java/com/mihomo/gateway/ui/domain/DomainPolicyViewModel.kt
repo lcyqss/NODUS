@@ -3,6 +3,7 @@ package com.mihomo.gateway.ui.domain
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihomo.gateway.data.catalog.NodeInfo
+import com.mihomo.gateway.data.config.ConfigCommit
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.ConditionTemplate
 import com.mihomo.gateway.model.DomainPolicy
@@ -32,6 +33,7 @@ class DomainPolicyViewModel : ViewModel() {
     private val settings = AppContainer.settings
     private val catalog = AppContainer.nodeCatalog
     private val tags = AppContainer.nodeTags
+    private val configCoordinator = AppContainer.configCoordinator
 
     private val _state = MutableStateFlow(DomainPolicyUiState())
     val state: StateFlow<DomainPolicyUiState> = _state.asStateFlow()
@@ -73,10 +75,11 @@ class DomainPolicyViewModel : ViewModel() {
     fun save(policy: DomainPolicy) {
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, message = null)
-            val result = repo.save(policy)
+            val saved = repo.save(policy, applyNow = false)
             _state.value = _state.value.copy(
                 busy = false,
-                message = result.fold({ it }, { it.message })
+                message = if (saved.isFailure) "保存失败: ${saved.exceptionOrNull()?.message}"
+                else applyPolicies()
             )
             refresh()
         }
@@ -85,10 +88,11 @@ class DomainPolicyViewModel : ViewModel() {
     fun delete(policy: DomainPolicy) {
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true)
-            val result = repo.delete(policy.id)
+            val deleted = repo.delete(policy.id, applyNow = false)
             _state.value = _state.value.copy(
                 busy = false,
-                message = result.fold({ it }, { it.message })
+                message = if (deleted.isFailure) "删除失败: ${deleted.exceptionOrNull()?.message}"
+                else applyPolicies()
             )
         }
     }
@@ -96,10 +100,11 @@ class DomainPolicyViewModel : ViewModel() {
     fun setEnabled(policy: DomainPolicy, enabled: Boolean) {
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true)
-            val result = repo.setEnabled(policy.id, enabled)
+            val saved = repo.setEnabled(policy.id, enabled, applyNow = false)
             _state.value = _state.value.copy(
                 busy = false,
-                message = result.fold({ it }, { it.message })
+                message = if (saved.isFailure) "保存失败: ${saved.exceptionOrNull()?.message}"
+                else applyPolicies()
             )
         }
     }
@@ -107,12 +112,27 @@ class DomainPolicyViewModel : ViewModel() {
     fun move(policy: DomainPolicy, up: Boolean) {
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true)
-            val result = repo.move(policy.id, up)
+            val moved = repo.move(policy.id, up, applyNow = false)
             _state.value = _state.value.copy(
                 busy = false,
-                message = result.fold({ it }, { it.message })
+                message = if (moved.isFailure) "保存失败: ${moved.exceptionOrNull()?.message}"
+                else applyPolicies()
             )
         }
+    }
+
+    private suspend fun applyPolicies(): String {
+        val result = configCoordinator.apply("域名策略")
+        return result.fold(
+            onSuccess = { commit ->
+                when (commit) {
+                    ConfigCommit.Unchanged -> "域名策略未变化"
+                    is ConfigCommit.Applied ->
+                        if (commit.reloaded) "域名策略已生效" else "已写入配置（内核未运行）"
+                }
+            },
+            onFailure = { "应用失败: ${it.message}" }
+        )
     }
 
     fun clearMessage() {

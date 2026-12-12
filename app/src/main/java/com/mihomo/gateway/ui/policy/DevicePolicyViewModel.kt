@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihomo.gateway.data.catalog.DeviceTarget
 import com.mihomo.gateway.data.catalog.NodeInfo
+import com.mihomo.gateway.data.config.ConfigCommit
+import com.mihomo.gateway.data.config.ConfigCoordinator
 import com.mihomo.gateway.data.policy.DevicePolicyRepository
 import com.mihomo.gateway.data.policy.PolicyBackupService
 import com.mihomo.gateway.data.policy.PolicyRuntime
@@ -27,7 +29,8 @@ class DevicePolicyViewModel(
     private val repo: DevicePolicyRepository = AppContainer.devicePolicies,
     private val tagRepo: NodeTagRepository = AppContainer.nodeTags,
     private val templateRepo: ConditionTemplateRepository = AppContainer.conditionTemplates,
-    private val backupService: PolicyBackupService = AppContainer.policyBackup
+    private val backupService: PolicyBackupService = AppContainer.policyBackup,
+    private val configCoordinator: ConfigCoordinator = AppContainer.configCoordinator
 ) : ViewModel() {
 
     val policies: StateFlow<List<DevicePolicy>> = repo.policies
@@ -108,13 +111,17 @@ class DevicePolicyViewModel(
     fun save(policy: DevicePolicy) {
         viewModelScope.launch {
             _busy.value = true
-            repo.save(policy)
-                .onSuccess {
-                    _message.value = it
-                    _runtime.value = repo.runtime()
-                    _devices.value = repo.devices()
-                }
-                .onFailure { _message.value = "保存失败: ${it.message}" }
+            val saved = repo.save(policy, applyNow = false)
+            if (saved.isFailure) {
+                _message.value = "保存失败: ${saved.exceptionOrNull()?.message}"
+            } else {
+                _message.value = applyPolicies().fold(
+                    { "已应用 " + policy.label.ifBlank { policy.mac } },
+                    { "应用失败: ${it.message}" }
+                )
+                _runtime.value = repo.runtime()
+                _devices.value = repo.devices()
+            }
             _busy.value = false
         }
     }
@@ -122,15 +129,22 @@ class DevicePolicyViewModel(
     fun delete(id: String) {
         viewModelScope.launch {
             _busy.value = true
-            repo.delete(id)
-                .onSuccess {
-                    _message.value = it
-                    _runtime.value = repo.runtime()
-                }
-                .onFailure { _message.value = "删除失败: ${it.message}" }
+            val deleted = repo.delete(id, applyNow = false)
+            if (deleted.isFailure) {
+                _message.value = "删除失败: ${deleted.exceptionOrNull()?.message}"
+            } else {
+                _message.value = applyPolicies().fold(
+                    { "已删除设备策略" },
+                    { "应用失败: ${it.message}" }
+                )
+                _runtime.value = repo.runtime()
+            }
             _busy.value = false
         }
     }
+
+    private suspend fun applyPolicies(): Result<ConfigCommit> =
+        configCoordinator.apply("设备策略")
 
     /** 重新解析设备 IP 并重新应用（设备离线/上线后手动刷新）。 */
     fun reapply() {

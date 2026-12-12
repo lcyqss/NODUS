@@ -53,6 +53,9 @@ interface DevicePolicyApplier {
     /** 写 mac-policy.tsv / direct-dns.txt 等配置外副作用。 */
     suspend fun writeSideEffects(contribution: DeviceContribution): Result<Unit>
 
+    /** 统一 Coordinator 写入后同步已应用 IP 快照，避免 sync 立刻重复写。 */
+    suspend fun markApplied()
+
     /** 配置被外部回滚后调用，让下一次 sync 重新判断。 */
     fun invalidateAppliedState()
 }
@@ -66,9 +69,9 @@ interface DevicePolicyRepository : DevicePolicyApplier {
     suspend fun tags(): List<NodeTag>
 
     /** 保存并立即应用（运行中会热重载）。 */
-    suspend fun save(policy: DevicePolicy): Result<String>
+    suspend fun save(policy: DevicePolicy, applyNow: Boolean = true): Result<String>
 
-    suspend fun delete(id: String): Result<String>
+    suspend fun delete(id: String, applyNow: Boolean = true): Result<String>
 
     /** 重新解析设备/节点并应用。 */
     suspend fun apply(): Result<String>
@@ -171,19 +174,21 @@ class DevicePolicyRepositoryImpl(
         }
     }
 
-    override suspend fun save(policy: DevicePolicy): Result<String> = withContext(Dispatchers.IO) {
+    override suspend fun save(policy: DevicePolicy, applyNow: Boolean): Result<String> = withContext(Dispatchers.IO) {
         val current = DevicePolicyCodec.decode(settings.settings.first().devicePolicies)
         // 同一 MAC 只保留一条策略，避免出现多条 SRC-IP 规则只命中第一条
         val list = current.filterNot {
             it.id == policy.id || it.mac.equals(policy.mac, true)
         } + policy
         settings.update { it.copy(devicePolicies = DevicePolicyCodec.encode(list)) }
-        apply().map { "已应用 ${policy.label.ifBlank { policy.mac }}" }
+        if (!applyNow) return@withContext Result.success("已保存")
+        apply().map { "已应用 " + policy.label.ifBlank { policy.mac } }
     }
 
-    override suspend fun delete(id: String): Result<String> = withContext(Dispatchers.IO) {
+    override suspend fun delete(id: String, applyNow: Boolean): Result<String> = withContext(Dispatchers.IO) {
         val current = DevicePolicyCodec.decode(settings.settings.first().devicePolicies)
         settings.update { it.copy(devicePolicies = DevicePolicyCodec.encode(current.filterNot { it.id == id })) }
+        if (!applyNow) return@withContext Result.success("已删除")
         apply().map { "已删除设备策略" }
     }
 
@@ -310,6 +315,16 @@ class DevicePolicyRepositoryImpl(
 
     override suspend fun writeSideEffects(contribution: DeviceContribution): Result<Unit> =
         writeMacRules(contribution.macPolicy, contribution.directDns)
+
+    override suspend fun markApplied() {
+        val validPlans = runtime().filter {
+            it.policy.enabled &&
+                (it.policy.mode == DeviceRoutingMode.DIRECT || it.targetGroup != null)
+        }
+        appliedIps = validPlans.associate {
+            it.policy.id to appliedKey(it.ip, it.ipv6s, it.policy.mode, it.targetGroup)
+        }
+    }
 
     /** 纯文本构建，供 ConfigTransaction 在锁内调用。 */
     private fun buildConfig(original: String, validPlans: List<PolicyRuntime>): DeviceSideEffects {
