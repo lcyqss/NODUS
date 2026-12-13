@@ -77,12 +77,15 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     val conflicts = remember(state.policies) { DomainPolicyConflicts.find(state.policies) }
 
     LaunchedEffect(Unit) { vm.refresh() }
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .dismissMessageOnAnyTouch { vm.clearMessage() }
+    ) {
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .dismissMessageOnAnyTouch { vm.clearMessage() }
     ) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 8.dp),

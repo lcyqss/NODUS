@@ -106,7 +106,14 @@ private fun SettingsMain(
     }
 
     // 操作提示几秒后自动消失（两个 ViewModel 的提示共用这一条）
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .dismissMessageOnAnyTouch {
+                vm.clearMessage()
+                components.clearMessage()
+            }
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()

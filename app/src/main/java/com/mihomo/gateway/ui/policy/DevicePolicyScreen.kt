@@ -178,6 +178,11 @@ fun DevicePolicyScreen(
         }
     }
 
+    Box(
+        Modifier
+            .fillMaxSize()
+            .dismissMessageOnAnyTouch { vm.clearMessage() }
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -214,10 +219,6 @@ fun DevicePolicyScreen(
             Spacer(Modifier.height(8.dp))
         }
 
-        message?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.height(8.dp))
-        }
         if (policies.isEmpty()) {
             Column(
                 Modifier
@@ -262,6 +263,12 @@ fun DevicePolicyScreen(
                 }
             }
         }
+    }
+    BottomMessage(
+        message = message,
+        onDismiss = vm::clearMessage,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
+    )
     }
 
     if (showBackup) {
