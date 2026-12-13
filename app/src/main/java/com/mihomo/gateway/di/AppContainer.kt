@@ -17,6 +17,7 @@ import com.mihomo.gateway.data.config.ConfigCoordinator
 import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.policy.DevicePolicyRepository
 import com.mihomo.gateway.data.policy.DevicePolicyRepositoryImpl
+import com.mihomo.gateway.data.policy.SelectorEvaluator
 import com.mihomo.gateway.data.policy.PolicyBackupService
 import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.data.tags.ConditionTemplateRepository
@@ -64,6 +65,8 @@ object AppContainer {
         private set
     lateinit var domainSnapshot: RuleSnapshotStore
         private set
+    lateinit var selectorEvaluator: SelectorEvaluator
+        private set
     lateinit var gateway: GatewayController
         private set
     lateinit var geoData: GeoDataRepository
@@ -109,6 +112,7 @@ object AppContainer {
         configTransaction = ConfigTransaction(app, shell, api, BASE)
         ruleSnapshot = RuleSnapshotStore(app)
         domainSnapshot = RuleSnapshotStore(app, "applied_domain_rules.txt")
+        selectorEvaluator = SelectorEvaluator(api)
         gateway = GatewayControllerImpl(shell, api, configTransaction, base = BASE)
         settings = SettingsStoreImpl(app)
         core = AssetInstaller(app, shell, base = BASE)
@@ -132,13 +136,15 @@ object AppContainer {
             neighbors = neighbors,
             shell = shell,
             api = api,
+            selectorEvaluator = selectorEvaluator,
             base = BASE
         )
         domainPolicies = com.mihomo.gateway.data.policy.DomainPolicyRepository(
             settings = settings,
             catalog = nodeCatalog,
             tagRepository = nodeTags,
-            api = api
+            api = api,
+            selectorEvaluator = selectorEvaluator
         )
         configCoordinator = ConfigCoordinator(
             shell = shell,

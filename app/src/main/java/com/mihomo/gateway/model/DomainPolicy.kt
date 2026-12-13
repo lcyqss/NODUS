@@ -47,7 +47,9 @@ data class DomainPolicy(
     val mode: DomainTargetMode = DomainTargetMode.EXISTING,
     val existingTarget: String = "DIRECT",
     val primary: DeviceSelector = DeviceSelector(),
-    val fallback: DeviceSelector = DeviceSelector()
+    val fallback: DeviceSelector = DeviceSelector(),
+    val maxDelayMs: Int = 0,
+    val scheduleIntervalSec: Int = 0
 ) {
     /** 生成的内部组名；existed 模式下不使用。 */
     val groupName: String
@@ -78,7 +80,9 @@ object DomainPolicyCodec {
                     }.getOrDefault(DomainTargetMode.EXISTING),
                     existingTarget = obj.optString("existingTarget", "DIRECT"),
                     primary = decodeSelector(obj.optJSONObject("primary")),
-                    fallback = decodeSelector(obj.optJSONObject("fallback"))
+                    fallback = decodeSelector(obj.optJSONObject("fallback")),
+                    maxDelayMs = obj.optInt("maxDelayMs", 0),
+                    scheduleIntervalSec = obj.optInt("scheduleIntervalSec", 0)
                 )
             }
         }.getOrDefault(emptyList())
@@ -98,6 +102,8 @@ object DomainPolicyCodec {
                     .put("patterns", encodePatterns(item.patterns))
                     .put("primary", encodeSelector(item.primary))
                     .put("fallback", encodeSelector(item.fallback))
+                    .put("maxDelayMs", item.maxDelayMs)
+                    .put("scheduleIntervalSec", item.scheduleIntervalSec)
             )
         }
         return array.toString()

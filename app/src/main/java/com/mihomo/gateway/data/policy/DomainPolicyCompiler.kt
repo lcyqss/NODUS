@@ -8,12 +8,12 @@ import com.mihomo.gateway.model.DomainTargetMode
 data class ResolvedDomainTarget(
     val policy: DomainPolicy,
     val targetName: String,
-    val members: List<String> = emptyList()
+    val primaryNodes: List<String> = emptyList(),
+    val fallbackNodes: List<String> = emptyList()
 )
 
 /**
- * 域名策略 IR 编译器：把已解析的域名目标编译为
- * 组 / domain_policy 子规则。
+ * 域名策略 IR 编译器：使用与设备策略相同的 SelectorCompiler。
  */
 object DomainPolicyCompiler {
 
@@ -24,13 +24,23 @@ object DomainPolicyCompiler {
         targets.forEach { resolved ->
             val policy = resolved.policy
             if (!policy.enabled) return@forEach
-            if (policy.mode == DomainTargetMode.SELECTOR) {
-                if (resolved.members.isEmpty()) return@forEach
-                groups += GroupFactory.render(
-                    GroupFactory.domainFallback(resolved.targetName, resolved.members)
+
+            val targetName = if (policy.mode == DomainTargetMode.SELECTOR) {
+                val compiled = SelectorCompiler.compile(
+                    SelectorPlan(
+                        prefix = policy.groupName,
+                        primaryNodes = resolved.primaryNodes,
+                        fallbackNodes = resolved.fallbackNodes,
+                        maxDelayMs = policy.maxDelayMs
+                    )
                 )
+                groups += GroupFactory.renderAll(compiled.groups)
+                compiled.target ?: return@forEach
+            } else {
+                resolved.targetName
             }
-            val policyRules = policy.toPolicyRules(resolved.targetName).map { it.toRuleLine() }
+
+            val policyRules = policy.toPolicyRules(targetName).map { it.toRuleLine() }
             if (policyRules.isEmpty()) return@forEach
             rules += policyRules
         }

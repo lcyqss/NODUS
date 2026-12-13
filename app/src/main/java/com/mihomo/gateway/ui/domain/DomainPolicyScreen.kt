@@ -221,7 +221,12 @@ private fun targetSummary(
         else selectorLabel(policy.primary.expr, tags)
         val fallback = if (policy.fallback.expr == null) "无回落"
         else selectorLabel(policy.fallback.expr, tags)
-        "$primary（$primaryCount） → $fallback（$fallbackCount）"
+        buildString {
+            append(primary).append("（").append(primaryCount).append("）")
+            append(" → ").append(fallback).append("（").append(fallbackCount).append("）")
+            if (policy.maxDelayMs > 0) append(" · ≤").append(policy.maxDelayMs).append("ms")
+            if (policy.scheduleIntervalSec > 0) append(" · 间隔 ").append(policy.scheduleIntervalSec).append("s")
+        }
     }
 }
 
@@ -330,6 +335,8 @@ private fun DomainPolicyEditor(
     var existingTarget by remember { mutableStateOf(initial.existingTarget) }
     var primary by remember { mutableStateOf(initial.primary.expr) }
     var fallback by remember { mutableStateOf(initial.fallback.expr) }
+    var maxDelay by remember { mutableStateOf(initial.maxDelayMs.toString()) }
+    var schedule by remember { mutableStateOf(initial.scheduleIntervalSec.toString()) }
     var patterns by remember { mutableStateOf(initial.patterns.toMutableList()) }
     var showTargets by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -425,6 +432,27 @@ private fun DomainPolicyEditor(
                             onPrimaryChange = { primary = it },
                             onFallbackChange = { fallback = it }
                         )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = maxDelay,
+                                onValueChange = { maxDelay = it.filter(Char::isDigit).take(5) },
+                                label = { Text("延迟阈值 ms") },
+                                supportingText = { Text("0 = 只按存活") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = schedule,
+                                onValueChange = { schedule = it.filter(Char::isDigit).take(4) },
+                                label = { Text("调度间隔 s") },
+                                supportingText = { Text("0 = 默认") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
 
                     error?.let {
@@ -473,6 +501,8 @@ private fun DomainPolicyEditor(
                                 existingTarget = existingTarget,
                                 primary = initial.primary.copy(expr = primary),
                                 fallback = initial.fallback.copy(expr = fallback),
+                                maxDelayMs = maxDelay.toIntOrNull()?.coerceIn(0, 10000) ?: 0,
+                                scheduleIntervalSec = schedule.toIntOrNull()?.coerceIn(0, 3600) ?: 0,
                                 patterns = cleaned
                             )
                         )

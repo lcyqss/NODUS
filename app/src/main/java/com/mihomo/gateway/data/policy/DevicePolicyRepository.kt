@@ -85,14 +85,12 @@ class DevicePolicyRepositoryImpl(
     private val neighbors: NeighborResolver,
     private val shell: ShellExecutor,
     private val api: MihomoApi,
+    private val selectorEvaluator: SelectorEvaluator,
     private val base: String = AppConfig.BASE_DIR
 ) : DevicePolicyRepository {
 
     /** 上次写入配置的 MAC→IP 映射；null 表示尚未从现有配置读取。 */
     private var appliedIps: Map<String, String>? = null
-
-    /** 每台设备上次执行延迟评估的时间（毫秒），用于按设备间隔调度。 */
-    private val lastEvaluatedAt = mutableMapOf<String, Long>()
 
     override val policies: Flow<List<DevicePolicy>> =
         settings.settings.map { DevicePolicyCodec.decode(it.devicePolicies) }
@@ -132,10 +130,12 @@ class DevicePolicyRepositoryImpl(
             .groupBy { it.mac.lowercase() }
         policies.map { policy ->
             val primary = allNodes.filter { node ->
-                tagRepository.matches(allTags, policy.primary.expr, node)
+                !ProxyCatalog.isInfoNode(node.name) &&
+                    tagRepository.matches(allTags, policy.primary.expr, node)
             }
-            val fallback = allNodes.filter { node ->
-                tagRepository.matches(allTags, policy.fallback.expr, node)
+            val fallback = if (policy.fallback.expr == null) emptyList() else allNodes.filter { node ->
+                !ProxyCatalog.isInfoNode(node.name) &&
+                    tagRepository.matches(allTags, policy.fallback.expr, node)
             }
             val neighborIps = neighborsByMac[policy.mac.lowercase()].orEmpty().map { it.ip }
             val ip = pickIp(neighborIps)
@@ -186,39 +186,28 @@ class DevicePolicyRepositoryImpl(
      * 把 __dev_ 根组（select）切到回落组；恢复后切回优先组。
      */
     override suspend fun evaluateRouting(): Result<Int> = withContext(Dispatchers.IO) {
-        val current = DevicePolicyCodec.decode(settings.settings.first().devicePolicies)
-        if (current.none { it.enabled && it.maxDelayMs > 0 }) {
-            return@withContext Result.success(0)
-        }
-        val now = System.currentTimeMillis()
-        val defaultSec = settings.settings.first().policyIntervalSec.coerceIn(30, 300)
-        val hasDue = current.any { policy ->
-            if (!policy.enabled || policy.maxDelayMs <= 0) return@any false
-            val interval = policy.scheduleIntervalSec.takeIf { it > 0 } ?: defaultSec
-            now - (lastEvaluatedAt[policy.id] ?: 0L) >= interval * 1000L
-        }
-        if (!hasDue) return@withContext Result.success(0)
-        if (!coreRunning()) return@withContext Result.success(0)
         val plans = runtime().filter {
             it.policy.enabled &&
                 it.policy.mode != DeviceRoutingMode.DIRECT &&
                 it.policy.maxDelayMs > 0 &&
                 it.primaryNodes.isNotEmpty() &&
                 it.fallbackNodes.isNotEmpty()
-        }.filter { plan ->
-            val interval = plan.policy.scheduleIntervalSec.takeIf { it > 0 } ?: defaultSec
-            now - (lastEvaluatedAt[plan.policy.id] ?: 0L) >= interval * 1000L
         }
-        var changed = 0
-        plans.forEach { plan ->
-            lastEvaluatedAt[plan.policy.id] = now
-            val baseName = groupName(plan.policy)
-            val delays = api.groupDelay("${baseName}_p").getOrNull().orEmpty()
-            val best = delays.values.filter { it > 0 }.minOrNull() ?: -1
-            val target = if (best in 1..plan.policy.maxDelayMs) "${baseName}_p" else "${baseName}_f"
-            api.select(baseName, target).onSuccess { changed++ }
+        if (plans.isEmpty()) return@withContext Result.success(0)
+        if (!coreRunning()) return@withContext Result.success(0)
+        val defaultSec = settings.settings.first().policyIntervalSec.coerceIn(30, 300)
+        val targets = plans.map { plan ->
+            val prefix = groupName(plan.policy)
+            SelectorTarget(
+                key = "dev:" + plan.policy.id,
+                rootGroup = prefix,
+                primaryGroup = "${prefix}_p",
+                fallbackGroup = "${prefix}_f",
+                maxDelayMs = plan.policy.maxDelayMs,
+                intervalSec = plan.policy.scheduleIntervalSec
+            )
         }
-        Result.success(changed)
+        Result.success(selectorEvaluator.evaluate(targets, defaultSec))
     }
 
     override fun invalidateAppliedState() {
@@ -312,24 +301,27 @@ class DevicePolicyRepositoryImpl(
     }
 
     private fun buildGroups(plan: PolicyRuntime): List<String> =
-        GroupFactory.renderAll(
-            GroupFactory.deviceGroups(
-                baseName = groupName(plan.policy),
-                primary = plan.primaryNodes.map { it.name },
-                fallback = plan.fallbackNodes.map { it.name },
+        SelectorCompiler.compile(
+            SelectorPlan(
+                prefix = groupName(plan.policy),
+                primaryNodes = plan.primaryNodes.map { it.name },
+                fallbackNodes = plan.fallbackNodes.map { it.name },
                 maxDelayMs = plan.policy.maxDelayMs
             )
-        )
+        ).groups.let(GroupFactory::renderAll)
 
     private fun groupTarget(
         policy: DevicePolicy,
         primary: List<NodeInfo>,
         fallback: List<NodeInfo>
-    ): String? = GroupFactory.rootName(
-        groupName(policy),
-        primary.map { it.name },
-        fallback.map { it.name }
-    )
+    ): String? = SelectorCompiler.compile(
+        SelectorPlan(
+            prefix = groupName(policy),
+            primaryNodes = primary.map { it.name },
+            fallbackNodes = fallback.map { it.name },
+            maxDelayMs = policy.maxDelayMs
+        )
+    ).target
 
     private fun groupName(policy: DevicePolicy): String =
         "__dev_" + policy.id.replace("-", "").take(10)

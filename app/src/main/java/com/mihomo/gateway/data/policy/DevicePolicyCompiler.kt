@@ -36,16 +36,18 @@ object DevicePolicyCompiler {
                 return@forEach
             }
 
-            val target = plan.targetGroup ?: return@forEach
             if (portIndex >= MAX_DEVICES) return@forEach
             val baseName = "__dev_" + plan.policy.id.replace("-", "").take(10)
-            val groupList = GroupFactory.deviceGroups(
-                baseName = baseName,
-                primary = plan.primaryNodes.map { it.name },
-                fallback = plan.fallbackNodes.map { it.name },
-                maxDelayMs = plan.policy.maxDelayMs
+            val compiled = SelectorCompiler.compile(
+                SelectorPlan(
+                    prefix = baseName,
+                    primaryNodes = plan.primaryNodes.map { it.name },
+                    fallbackNodes = plan.fallbackNodes.map { it.name },
+                    maxDelayMs = plan.policy.maxDelayMs
+                )
             )
-            groups += GroupFactory.renderAll(groupList)
+            val target = compiled.target ?: return@forEach
+            groups += GroupFactory.renderAll(compiled.groups)
 
             val port = portBase + portIndex * 2
             portIndex++

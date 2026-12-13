@@ -18,13 +18,22 @@ class DomainPolicyCompilerTest {
     )
 
     @Test
-    fun `selector mode emits fallback group and rule`() {
+    fun `selector mode emits primary fallback and root group`() {
         val c = DomainPolicyCompiler.compile(
-            listOf(ResolvedDomainTarget(policy, "__dom_d1", listOf("a", "b")))
+            listOf(ResolvedDomainTarget(policy, "__dom_d1", listOf("a"), listOf("b")))
         )
-        assertEquals(1, c.groups.size)
-        assertTrue(c.groups[0].contains("type: fallback"))
+        assertEquals(3, c.groups.size)
+        assertTrue(c.groups[2].contains("type: fallback"))
         assertEquals(listOf("DOMAIN-SUFFIX,emby.wtf,__dom_d1"), c.rules)
+    }
+
+    @Test
+    fun `latency cap uses select root group`() {
+        val capped = policy.copy(maxDelayMs = 150)
+        val c = DomainPolicyCompiler.compile(
+            listOf(ResolvedDomainTarget(capped, "__dom_d1", listOf("a"), listOf("b")))
+        )
+        assertTrue(c.groups[2].contains("type: select"))
     }
 
     @Test
@@ -40,7 +49,7 @@ class DomainPolicyCompilerTest {
     @Test
     fun `empty selector members are skipped`() {
         val c = DomainPolicyCompiler.compile(
-            listOf(ResolvedDomainTarget(policy, "__dom_d1", emptyList()))
+            listOf(ResolvedDomainTarget(policy, "__dom_d1"))
         )
         assertTrue(c.groups.isEmpty())
         assertTrue(c.rules.isEmpty())

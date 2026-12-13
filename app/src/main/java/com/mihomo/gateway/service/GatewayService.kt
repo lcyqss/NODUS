@@ -134,6 +134,8 @@ class GatewayService : Service() {
             while (isActive) {
                 runCatching { AppContainer.devicePolicies.evaluateRouting() }
                     .onFailure { Log.w(TAG, "device policy routing: ${it.message}") }
+                runCatching { AppContainer.domainPolicies.evaluateRouting() }
+                    .onFailure { Log.w(TAG, "domain policy routing: ${it.message}") }
                 delay(15_000L)
             }
         }

@@ -29,43 +29,6 @@ object GroupFactory {
 
     fun renderAll(groups: List<PolicyGroup>): List<String> = groups.map(::render)
 
-    /**
-     * 设备策略：优先组 + 回落组 + 根组。
-     * 单边有节点时直接返回单边组名，不生成空的回落组。
-     */
-    fun deviceGroups(
-        baseName: String,
-        primary: List<String>,
-        fallback: List<String>,
-        maxDelayMs: Int
-    ): List<PolicyGroup> {
-        val out = mutableListOf<PolicyGroup>()
-        if (primary.isNotEmpty()) {
-            out += PolicyGroup("${baseName}_p", PolicyGroupType.URL_TEST, primary)
-        }
-        if (fallback.isNotEmpty()) {
-            out += PolicyGroup("${baseName}_f", PolicyGroupType.URL_TEST, fallback)
-        }
-        if (primary.isNotEmpty() && fallback.isNotEmpty()) {
-            out += PolicyGroup(
-                baseName,
-                if (maxDelayMs > 0) PolicyGroupType.SELECT else PolicyGroupType.FALLBACK,
-                listOf("${baseName}_p", "${baseName}_f"),
-                60
-            )
-        }
-        return out
-    }
-
-    fun rootName(baseName: String, primary: List<String>, fallback: List<String>): String? = when {
-        primary.isNotEmpty() && fallback.isNotEmpty() -> baseName
-        primary.isNotEmpty() -> "${baseName}_p"
-        fallback.isNotEmpty() -> "${baseName}_f"
-        else -> null
-    }
-
-    fun domainFallback(name: String, members: List<String>): PolicyGroup =
-        PolicyGroup(name, PolicyGroupType.FALLBACK, members, 300)
 
     private fun escape(value: String): String = value.replace("'", "''")
 }

@@ -18,6 +18,9 @@ import kotlinx.coroutines.withContext
 interface DomainPolicyApplier {
     /** 纯构建域名策略片段，供 ConfigCompiler 一次性编译使用。 */
     suspend fun renderContribution(): Result<com.mihomo.gateway.data.config.DomainContribution>
+
+    /** 延迟阈值切换。 */
+    suspend fun evaluateRouting(): Result<Int>
 }
 
 /** 这些是 mihomo 的子规则控制关键字/内置组，不适合作为普通设备目标。 */
@@ -70,7 +73,8 @@ class DomainPolicyRepository(
     private val settings: SettingsStore,
     private val catalog: NodeCatalogRepository,
     private val tagRepository: NodeTagRepository,
-    private val api: MihomoApi
+    private val api: MihomoApi,
+    private val selectorEvaluator: SelectorEvaluator
 ) : DomainPolicyApplier {
 
     suspend fun policies(): List<DomainPolicy> =
@@ -120,6 +124,28 @@ class DomainPolicyRepository(
         Result.success("已保存")
     }
 
+    override suspend fun evaluateRouting(): Result<Int> = withContext(Dispatchers.IO) {
+        val policies = policies().filter { it.enabled && it.mode == DomainTargetMode.SELECTOR && it.maxDelayMs > 0 }
+        if (policies.isEmpty()) return@withContext Result.success(0)
+        val allNodes = runCatching { catalog.nodes() }.getOrElse { emptyList() }
+        val allTags = runCatching { tagRepository.allTags(allNodes) }.getOrElse { emptyList() }
+        val targets = policies.mapNotNull { policy ->
+            val resolved = resolveTarget(policy, allNodes, allTags) ?: return@mapNotNull null
+            if (resolved.primaryNodes.isEmpty() || resolved.fallbackNodes.isEmpty()) return@mapNotNull null
+            SelectorTarget(
+                key = "dom:" + policy.id,
+                rootGroup = policy.groupName,
+                primaryGroup = policy.groupName + SelectorCompiler.PRIMARY_SUFFIX,
+                fallbackGroup = policy.groupName + SelectorCompiler.FALLBACK_SUFFIX,
+                maxDelayMs = policy.maxDelayMs,
+                intervalSec = policy.scheduleIntervalSec
+            )
+        }
+        if (targets.isEmpty()) return@withContext Result.success(0)
+        val defaultSec = settings.settings.first().policyIntervalSec.coerceIn(30, 300)
+        Result.success(selectorEvaluator.evaluate(targets, defaultSec))
+    }
+
     override suspend fun renderContribution(): Result<com.mihomo.gateway.data.config.DomainContribution> =
         runCatching {
             val policies = policies().filter { it.enabled }
@@ -143,15 +169,19 @@ class DomainPolicyRepository(
             }
             DomainTargetMode.SELECTOR -> {
                 val primary = allNodes.filter { tagRepository.matches(allTags, policy.primary.expr, it) }
-                // 域名策略里“回落条件为空”表示不配置回落；主条件为空仍表示全部节点
+                // 回落条件为空 = 不启用回落
                 val fallback = if (policy.fallback.expr == null) emptyList() else
                     allNodes.filter { tagRepository.matches(allTags, policy.fallback.expr, it) }
-                val members = (primary + fallback).map { it.name }
+                val primaryNames = primary.map { it.name }
                     .filter { it.isNotBlank() }
                     .filterNot { ProxyCatalog.isInfoNode(it) }
                     .distinct()
-                if (members.isEmpty()) return null
-                ResolvedDomainTarget(policy, policy.groupName, members)
+                val fallbackNames = fallback.map { it.name }
+                    .filter { it.isNotBlank() }
+                    .filterNot { ProxyCatalog.isInfoNode(it) }
+                    .distinct()
+                if (primaryNames.isEmpty() && fallbackNames.isEmpty()) return null
+                ResolvedDomainTarget(policy, policy.groupName, primaryNames, fallbackNames)
             }
         }
     }
