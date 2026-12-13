@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mihomo.gateway.model.IpMode
 import com.mihomo.gateway.ui.components.BottomMessage
+import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
 import com.mihomo.gateway.ui.diagnostics.DiagnosticsScreen
 import com.mihomo.gateway.ui.logs.LogsScreen
 import kotlinx.coroutines.delay
@@ -105,14 +106,6 @@ private fun SettingsMain(
     }
 
     // 操作提示几秒后自动消失（两个 ViewModel 的提示共用这一条）
-    LaunchedEffect(settingsMessage) {
-        val text = settingsMessage
-        if (text != null) {
-            delay(if (text.contains("失败") || text.contains("错误")) 8000 else 4000)
-            vm.clearMessage()
-        }
-    }
-
     Box(Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier

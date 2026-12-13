@@ -64,6 +64,7 @@ import com.mihomo.gateway.model.DomainTargetMode
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
 import com.mihomo.gateway.ui.components.BottomMessage
+import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
 import com.mihomo.gateway.ui.components.TargetPickerDialog
 import com.mihomo.gateway.ui.policy.SelectorEditor
 
@@ -76,8 +77,13 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     val conflicts = remember(state.policies) { DomainPolicyConflicts.find(state.policies) }
 
     LaunchedEffect(Unit) { vm.refresh() }
-    Box(Modifier.fillMaxWidth()) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+    Box(Modifier.fillMaxSize()) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .dismissMessageOnAnyTouch { vm.clearMessage() }
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,

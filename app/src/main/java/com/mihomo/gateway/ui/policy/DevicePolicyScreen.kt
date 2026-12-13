@@ -60,6 +60,7 @@ import com.mihomo.gateway.model.DeviceSelector
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
 import com.mihomo.gateway.ui.components.BottomMessage
+import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
 import com.mihomo.gateway.ui.components.PolicyCard as SharedPolicyCard
 import com.mihomo.gateway.ui.components.PolicyCountChip
 import com.mihomo.gateway.ui.icons.GwIcon
