@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mihomo.gateway.model.CustomRule
 import com.mihomo.gateway.ui.components.SegmentedControl
+import com.mihomo.gateway.ui.components.BottomMessage
+import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
 import com.mihomo.gateway.ui.icons.GwIcon
 import com.mihomo.gateway.ui.policy.DevicePolicyScreen
 import com.mihomo.gateway.ui.policy.DevicePolicyViewModel
@@ -52,14 +54,11 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
     var editingRule by remember { mutableStateOf<CustomRule?>(null) }
     val policyVm: DevicePolicyViewModel = viewModel()
 
-    // 操作提示几秒后自动消失，避免“记得应用”之类文案一直挂着
-    LaunchedEffect(state.message) {
-        if (state.message != null) {
-            delay(4000)
-            vm.clearMessage()
-        }
-    }
-
+    Box(
+        Modifier
+            .fillMaxSize()
+            .dismissMessageOnAnyTouch { vm.clearMessage() }
+    ) {
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         SegmentedControl(
             options = listOf("设备策略", "规则", "域名策略"),
@@ -130,6 +129,12 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
                 BuiltInRulesList(state.builtIn)
             }
         }
+    }
+    BottomMessage(
+        message = state.message,
+        onDismiss = vm::clearMessage,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
+    )
     }
 
     if (showSheet) {
