@@ -59,6 +59,7 @@ import com.mihomo.gateway.model.DeviceRoutingMode
 import com.mihomo.gateway.model.DeviceSelector
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
+import com.mihomo.gateway.ui.components.BottomMessage
 import com.mihomo.gateway.ui.components.PolicyCard as SharedPolicyCard
 import com.mihomo.gateway.ui.components.PolicyCountChip
 import com.mihomo.gateway.ui.icons.GwIcon
@@ -90,13 +91,6 @@ fun DevicePolicyScreen(
     var showSettings by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vm.refresh() }
-    LaunchedEffect(message) {
-        if (message != null) {
-            delay(4000)
-            vm.clearMessage()
-        }
-    }
-
     BackHandler(enabled = showTags) { showTags = false }
     BackHandler(enabled = showTemplates) { showTemplates = false }
     BackHandler(enabled = showSettings) { showSettings = false }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -62,6 +63,7 @@ import com.mihomo.gateway.model.DomainPolicyConflicts
 import com.mihomo.gateway.model.DomainTargetMode
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
+import com.mihomo.gateway.ui.components.BottomMessage
 import com.mihomo.gateway.ui.components.TargetPickerDialog
 import com.mihomo.gateway.ui.policy.SelectorEditor
 
@@ -74,13 +76,7 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     val conflicts = remember(state.policies) { DomainPolicyConflicts.find(state.policies) }
 
     LaunchedEffect(Unit) { vm.refresh() }
-    LaunchedEffect(state.message) {
-        if (state.message != null) {
-            kotlinx.coroutines.delay(4000)
-            vm.clearMessage()
-        }
-    }
-
+    Box(Modifier.fillMaxWidth()) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -164,6 +160,12 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
             )
             Spacer(Modifier.height(8.dp))
         }
+    }
+    BottomMessage(
+        message = state.message,
+        onDismiss = vm::clearMessage,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp, start = 16.dp, end = 16.dp)
+    )
     }
 
     editing?.let { policy ->
