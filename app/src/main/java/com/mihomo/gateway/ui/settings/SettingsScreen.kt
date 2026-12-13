@@ -2,6 +2,7 @@ package com.mihomo.gateway.ui.settings
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,11 +20,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mihomo.gateway.model.IpMode
+import com.mihomo.gateway.ui.components.BottomMessage
 import com.mihomo.gateway.ui.diagnostics.DiagnosticsScreen
 import com.mihomo.gateway.ui.logs.LogsScreen
 import kotlinx.coroutines.delay
@@ -102,25 +105,21 @@ private fun SettingsMain(
     }
 
     // 操作提示几秒后自动消失（两个 ViewModel 的提示共用这一条）
-    LaunchedEffect(message) {
-        if (message != null) {
-            delay(4000)
+    LaunchedEffect(settingsMessage) {
+        val text = settingsMessage
+        if (text != null) {
+            delay(if (text.contains("失败") || text.contains("错误")) 8000 else 4000)
             vm.clearMessage()
-            components.clearMessage()
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
-        message?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        }
-
         Spacer(Modifier.height(14.dp))
 
         GatewaySection(
@@ -150,6 +149,7 @@ private fun SettingsMain(
             geoLastResult = settings.geoLastResult,
             geoLastVersion = settings.geoLastVersion,
             busy = busy || componentsBusy,
+            statusMessage = componentMessage,
             onRollback = { showCoreRollback = true },
             onCheckCore = components::checkCoreUpdate,
             onInstallCore = components::installCore,
@@ -198,6 +198,15 @@ private fun SettingsMain(
         )
 
         Spacer(Modifier.height(12.dp))
+    }
+    BottomMessage(
+        message = message,
+        onDismiss = {
+            vm.clearMessage()
+            components.clearMessage()
+        },
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
+    )
     }
 
     if (showIpMode) {

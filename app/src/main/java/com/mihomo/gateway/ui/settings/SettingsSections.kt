@@ -2,6 +2,9 @@ package com.mihomo.gateway.ui.settings
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -118,6 +121,7 @@ internal fun ComponentsSection(
     geoLastResult: String,
     geoLastVersion: String,
     busy: Boolean,
+    statusMessage: String?,
     onRollback: () -> Unit,
     onCheckCore: () -> Unit,
     onInstallCore: () -> Unit,
@@ -129,6 +133,15 @@ internal fun ComponentsSection(
 ) {
     SettingsGroup("运行组件") {
         SettingsSubheader("内核")
+        statusMessage?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+            SettingsDivider()
+        }
         SettingsRow(
             title = "内核版本",
             value = coreVersion.ifBlank { "未知" },
