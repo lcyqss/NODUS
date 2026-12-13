@@ -78,6 +78,7 @@ class AssetInstaller(
         }
 
         val c = cache.absolutePath
+        val forceCore = if (force) "1" else "0"
         val command = """
             mkdir -p $base
             cp -f $c/mihomo $base/mihomo.new
@@ -91,7 +92,12 @@ class AssetInstaller(
                 exit 1
               }
             fi
-            if [ -x $base/mihomo ]; then
+            SKIP_CORE=0
+            if [ "$forceCore" != "1" ] && [ -x $base/mihomo ]; then
+              CUR_VER=$($base/mihomo -v 2>/dev/null | head -n1 | cut -d' ' -f3)
+              [ -n "${'$'}CUR_VER" ] && SKIP_CORE=1
+            fi
+            if [ "${'$'}SKIP_CORE" = "0" ] && [ -x $base/mihomo ]; then
               CUR_VER=$($base/mihomo -v 2>/dev/null | head -n1 | cut -d' ' -f3)
               if [ -n "${'$'}CUR_VER" ] && [ "${'$'}CUR_VER" != "${'$'}NEW_VER" ]; then
                 cp -f $base/mihomo $base/mihomo.prev
@@ -99,7 +105,11 @@ class AssetInstaller(
               fi
               cp -f $base/mihomo $base/mihomo.bak
             fi
-            mv -f $base/mihomo.new $base/mihomo
+            if [ "${'$'}SKIP_CORE" = "1" ]; then
+              rm -f $base/mihomo.new
+            else
+              mv -f $base/mihomo.new $base/mihomo
+            fi
             cp -f $c/scripts/*.sh $base/
             cp -f $c/v6ra $base/v6ra.new
             chmod 755 $base/v6ra.new
@@ -120,7 +130,11 @@ class AssetInstaller(
             cp -f $c/GeoIP.dat $base/GeoIP.dat.new && mv -f $base/GeoIP.dat.new $base/GeoIP.dat
             cp -f $c/GeoSite.dat $base/GeoSite.dat.new && mv -f $base/GeoSite.dat.new $base/GeoSite.dat
             chmod 644 $base/GeoIP.dat $base/GeoSite.dat
-            echo "${'$'}NEW_VER" > $base/.core_version
+            if [ "${'$'}SKIP_CORE" = "1" ]; then
+              $base/mihomo -v 2>/dev/null | head -n1 | cut -d' ' -f3 > $base/.core_version
+            else
+              echo "${'$'}NEW_VER" > $base/.core_version
+            fi
             echo "$assetKey" > $base/.app_version
             echo "$version" > $base/.geo_version
             echo installed
