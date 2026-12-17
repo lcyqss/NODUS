@@ -8,6 +8,9 @@ enum class RuleKind(val wire: String, val label: String, val needsNoResolve: Boo
     IP_CIDR6("IP-CIDR6", "IPv6 网段", true),
     SRC_IP_CIDR("SRC-IP-CIDR", "客户端网段", true);
 
+    val isIpRule: Boolean
+        get() = this == IP_CIDR || this == IP_CIDR6 || this == SRC_IP_CIDR
+
     companion object {
         fun fromWire(value: String): RuleKind? = entries.firstOrNull { it.wire.equals(value, true) }
     }
@@ -25,7 +28,7 @@ data class CustomRule(
     /** 生成 mihomo 规则行内容，例如 DOMAIN-SUFFIX,example.com,DIRECT */
     fun toRuleLine(): String = buildString {
         append(kind.wire).append(',').append(value).append(',').append(target)
-        if (noResolve || kind.needsNoResolve) append(",no-resolve")
+        if (kind.isIpRule && (noResolve || kind.needsNoResolve)) append(",no-resolve")
     }
 
     fun key(): String = kind.wire + "|" + value

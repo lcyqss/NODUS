@@ -192,13 +192,15 @@ internal fun AddRuleDialog(
                     }
                 }
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("no-resolve（IP 规则建议开启）", style = MaterialTheme.typography.bodySmall)
-                    Switch(checked = noResolve, onCheckedChange = { noResolve = it })
+                if (kind.isIpRule) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("no-resolve（IP 规则建议开启）", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = noResolve, onCheckedChange = { noResolve = it })
+                    }
                 }
                 error?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
