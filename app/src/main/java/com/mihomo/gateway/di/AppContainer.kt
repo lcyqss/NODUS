@@ -101,11 +101,15 @@ object AppContainer {
 
     private var initialized = false
 
+    lateinit var appContext: Context
+        private set
+
     fun init(context: Context) {
         if (initialized) return
         initialized = true
 
         val app = context.applicationContext
+        appContext = app
         navigator = AppNavigator()
         shell = ShellExecutorImpl()
         api = MihomoApiImpl(secret = SECRET)

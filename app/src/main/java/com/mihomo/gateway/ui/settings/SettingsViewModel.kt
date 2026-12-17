@@ -239,6 +239,17 @@ class SettingsViewModel(
         viewModelScope.launch {
             _busy.value = true
             val result = gateway.cleanup()
+            if (result.isSuccess) {
+                store.update { it.copy(desiredRunning = false) }
+                runCatching {
+                    AppContainer.appContext.stopService(
+                        android.content.Intent(
+                            AppContainer.appContext,
+                            com.mihomo.gateway.service.GatewayService::class.java
+                        )
+                    )
+                }
+            }
             _message.value = result.fold(
                 onSuccess = { "已停止网关并清理 ${AppConfig.BASE_DIR}，可以卸载 App 了" },
                 onFailure = { "清理失败: ${it.message}" }
