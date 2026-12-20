@@ -22,4 +22,17 @@ class GatewayModeLineTest {
             applyModeLine(text, "direct")
         )
     }
+
+    @Test
+    fun `replaces or prepends tproxy port`() {
+        val text = "redir-port: 7892\nmode: rule"
+        assertEquals(
+            "tproxy-port: 7895\nredir-port: 7892\nmode: rule",
+            applyTproxyPortLine(text, 7895)
+        )
+        assertEquals(
+            "tproxy-port: 7895\nmode: rule",
+            applyTproxyPortLine("tproxy-port: 0\nmode: rule", 7895)
+        )
+    }
 }

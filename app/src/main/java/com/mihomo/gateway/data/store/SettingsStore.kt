@@ -34,6 +34,7 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
             prefs.edit()
                 .putString(KEY_SUB_URL, next.subscriptionUrl)
                 .putString(KEY_IP_MODE, next.ipMode.name)
+                .putString(KEY_RUNTIME_MODE, next.runtimeMode)
                 .putBoolean(KEY_BLOCK_V6, next.blockIpv6)
                 .putBoolean(KEY_IPV6_GATEWAY, next.ipv6Gateway)
                 .putBoolean(KEY_DIRECT_PRIVATE, next.directPrivateLan)
@@ -129,6 +130,8 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
         ipMode = runCatching {
             IpMode.valueOf(prefs.getString(KEY_IP_MODE, IpMode.AUTO.name) ?: IpMode.AUTO.name)
         }.getOrDefault(IpMode.AUTO),
+        runtimeMode = prefs.getString(KEY_RUNTIME_MODE, "rule").orEmpty()
+            .takeIf { it in setOf("rule", "global", "direct") } ?: "rule",
         blockIpv6 = prefs.getBoolean(KEY_BLOCK_V6, true),
         ipv6Gateway = prefs.getBoolean(KEY_IPV6_GATEWAY, false),
         directPrivateLan = prefs.getBoolean(KEY_DIRECT_PRIVATE, false),
@@ -169,6 +172,7 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
     companion object {
         private const val KEY_SUB_URL = "subscription_url"
         private const val KEY_IP_MODE = "ip_mode"
+        private const val KEY_RUNTIME_MODE = "runtime_mode"
         private const val KEY_BLOCK_V6 = "block_ipv6"
         private const val KEY_IPV6_GATEWAY = "ipv6_gateway"
     private const val KEY_DIRECT_PRIVATE = "direct_private_lan"

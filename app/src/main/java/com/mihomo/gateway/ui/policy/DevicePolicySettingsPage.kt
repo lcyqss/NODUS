@@ -141,7 +141,7 @@ internal fun DevicePolicySettingsScreen(
             Column(Modifier.weight(1f)) {
                 Text("备份与恢复", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                 Text(
-                    "导出/导入策略、标签、条件模板",
+                    "仅设备策略、标签、条件模板（不含订阅与全局设置）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

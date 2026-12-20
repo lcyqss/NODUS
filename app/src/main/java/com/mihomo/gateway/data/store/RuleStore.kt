@@ -22,34 +22,25 @@ class RuleStore(context: Context) {
 
     fun snapshot(): List<CustomRule> = _rules.value
 
-    fun add(rule: CustomRule): List<CustomRule> {
-        val next = _rules.value + rule
-        save(next)
-        return next
-    }
+    fun add(rule: CustomRule): Result<List<CustomRule>> = save(_rules.value + rule)
 
-    fun update(rule: CustomRule): List<CustomRule> {
-        val next = _rules.value.map { if (it.id == rule.id) rule else it }
-        save(next)
-        return next
-    }
+    fun update(rule: CustomRule): Result<List<CustomRule>> =
+        save(_rules.value.map { if (it.id == rule.id) rule else it })
 
-    fun delete(id: String): List<CustomRule> {
-        val next = _rules.value.filterNot { it.id == id }
-        save(next)
-        return next
-    }
+    fun delete(id: String): Result<List<CustomRule>> =
+        save(_rules.value.filterNot { it.id == id })
 
-    fun move(id: String, up: Boolean): List<CustomRule> {
+    fun replace(list: List<CustomRule>): Result<List<CustomRule>> = save(list)
+
+    fun move(id: String, up: Boolean): Result<List<CustomRule>> {
         val list = _rules.value.toMutableList()
         val index = list.indexOfFirst { it.id == id }
-        if (index < 0) return list
+        if (index < 0) return Result.success(list)
         val target = if (up) index - 1 else index + 1
-        if (target !in list.indices) return list
+        if (target !in list.indices) return Result.success(list)
         val item = list.removeAt(index)
         list.add(target, item)
-        save(list)
-        return list
+        return save(list)
     }
 
     fun newRule(
@@ -66,7 +57,7 @@ class RuleStore(context: Context) {
         noResolve = noResolve
     )
 
-    private fun save(list: List<CustomRule>) {
+    private fun save(list: List<CustomRule>): Result<List<CustomRule>> {
         val array = JSONArray()
         list.forEach { rule ->
             array.put(
@@ -80,9 +71,20 @@ class RuleStore(context: Context) {
                     .put("createdAt", rule.createdAt)
             )
         }
-        runCatching { file.writeText(array.toString()) }
-            .onFailure { android.util.Log.e("GW-Rule", "save failed: ${it.message}") }
-        _rules.value = list
+        return runCatching {
+            // 先写临时文件再原子替换，避免写盘中途失败损坏规则文件
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(array.toString())
+            if (file.exists()) file.delete()
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            _rules.value = list
+            list
+        }.onFailure { error ->
+            android.util.Log.e("GW-Rule", "save failed: ${error.message}")
+        }
     }
 
     private fun load(): List<CustomRule> {

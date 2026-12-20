@@ -1,8 +1,10 @@
 package com.mihomo.gateway.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,12 +37,14 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mihomo.gateway.ui.icons.GwIcon
+import com.mihomo.gateway.ui.theme.successColor
 
 /** 页面顶部标题区，统一各页视觉。 */
 @Composable
@@ -55,8 +59,14 @@ fun ScreenHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineLarge, maxLines = 1)
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             if (subtitle != null) {
+                Spacer(Modifier.height(2.dp))
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -79,9 +89,10 @@ fun SectionCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (title != null) {
@@ -92,7 +103,7 @@ fun SectionCard(
                 ) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     trailing()
@@ -106,17 +117,17 @@ fun SectionCard(
 /** 运行状态胶囊。 */
 @Composable
 fun StatusPill(running: Boolean, text: String? = null) {
-    val color = if (running) Color(0xFF16A34A) else MaterialTheme.colorScheme.outline
+    val color = if (running) successColor() else MaterialTheme.colorScheme.outline
     val label = text ?: if (running) "运行中" else "未启动"
     Row(
         modifier = Modifier
-            .background(color.copy(alpha = 0.12f), RoundedCornerShape(50))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .background(color.copy(alpha = 0.14f), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             Modifier
-                .size(8.dp)
+                .size(7.dp)
                 .background(color, CircleShape)
         )
         Spacer(Modifier.width(6.dp))
@@ -204,8 +215,8 @@ fun TrafficChart(
     downValues: List<Long>,
     modifier: Modifier = Modifier
 ) {
-    val upColor = Color(0xFF0F766E)
-    val downColor = Color(0xFF4F46E5)
+    val upColor = MaterialTheme.colorScheme.secondary
+    val downColor = MaterialTheme.colorScheme.primary
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
 
@@ -347,8 +358,8 @@ fun SegmentedControl(
     Row(
         modifier
             .background(
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                RoundedCornerShape(10.dp)
+                MaterialTheme.colorScheme.surfaceVariant,
+                RoundedCornerShape(14.dp)
             )
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -358,16 +369,23 @@ fun SegmentedControl(
             Box(
                 Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                    .clickable(enabled = enabled) { onSelect(index) }
-                    .padding(vertical = 8.dp),
+                    .selectable(
+                        selected = selected,
+                        enabled = enabled,
+                        role = Role.Tab,
+                        onClick = { onSelect(index) }
+                    )
+                    .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     label,
-                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1
                 )
             }
@@ -375,7 +393,7 @@ fun SegmentedControl(
     }
 }
 
-/** 紧凑搜索框：40dp 高、填充式、无描边。 */
+/** 紧凑搜索框：44dp 高、填充式、无描边，值非空且无自定义尾部时显示清空按钮。 */
 @Composable
 fun SearchBar(
     value: String,
@@ -387,9 +405,9 @@ fun SearchBar(
     Row(
         modifier
             .fillMaxWidth()
-            .height(40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .height(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -422,6 +440,21 @@ fun SearchBar(
                 }
             }
         )
+        if (value.isNotEmpty() && trailing == null) {
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClickLabel = "清空搜索") { onValueChange("") },
+                contentAlignment = Alignment.Center
+            ) {
+                GwIcon(
+                    GwIcon.Close,
+                    Modifier.size(13.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         trailing?.invoke()
     }
 }

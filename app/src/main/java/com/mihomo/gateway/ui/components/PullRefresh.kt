@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,7 @@ fun PullRefreshBox(onRefresh: () -> Unit, content: @Composable () -> Unit) {
     val maxPull = with(density) { 96.dp.toPx() }
     var pull by remember { mutableFloatStateOf(0f) }
     var refreshing by remember { mutableStateOf(false) }
+    val currentOnRefresh by rememberUpdatedState(onRefresh)
 
     val nested = remember {
         object : NestedScrollConnection {
@@ -66,7 +68,7 @@ fun PullRefreshBox(onRefresh: () -> Unit, content: @Composable () -> Unit) {
                 if (pull <= 0f) return Velocity.Zero
                 if (pull >= threshold && !refreshing) {
                     refreshing = true
-                    onRefresh()
+                    currentOnRefresh()
                     pull = threshold
                     delay(700)
                     refreshing = false
@@ -89,7 +91,7 @@ fun PullRefreshBox(onRefresh: () -> Unit, content: @Composable () -> Unit) {
                 color = MaterialTheme.colorScheme.primary
             )
             pull > 0f -> CircularProgressIndicator(
-                progress = (pull / threshold).coerceIn(0f, 1f),
+                progress = { (pull / threshold).coerceIn(0f, 1f) },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 8.dp)

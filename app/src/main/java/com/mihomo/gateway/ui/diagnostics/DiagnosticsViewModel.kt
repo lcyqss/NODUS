@@ -8,6 +8,7 @@ import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.core.ShellLog
 import com.mihomo.gateway.core.ShellRecord
 import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.store.LogStore
 import com.mihomo.gateway.di.AppContainer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,7 +33,8 @@ data class DiagnosticsState(
 
 class DiagnosticsViewModel(
     private val api: MihomoApi = AppContainer.api,
-    private val shell: ShellExecutor = AppContainer.shell
+    private val shell: ShellExecutor = AppContainer.shell,
+    private val logStore: LogStore = AppContainer.logStore
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(DiagnosticsState())
@@ -63,7 +65,9 @@ class DiagnosticsViewModel(
 
     /** 网络链路指标：QUIC 拒绝计数、DNS fallback 失败、当前节点延迟。 */
     private suspend fun refreshNetworkStats() {
-        val quicRaw = shell.run("iptables -vnL MIHOMO_FWD 2>/dev/null | grep 'dpt:443' | head -1").stdout
+        val quicRaw = shell.run(
+            "iptables -vnL MIHOMO_FWD 2>/dev/null | grep 'REJECT' | grep 'dpt:443' | head -1"
+        ).stdout
         val quic = quicRaw.trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull() ?: -1
 
         val dnsRaw = shell.run(
@@ -80,12 +84,25 @@ class DiagnosticsViewModel(
         var nodeName = ""
         var nodeDelay = -1
         api.proxies().onSuccess { list ->
-            val group = list.firstOrNull { it.name == "良心云" }
-            var current = group?.now.orEmpty()
-            val currentProxy = list.firstOrNull { it.name == current }
-            if (currentProxy?.isGroup == true) current = currentProxy.now.orEmpty()
-            nodeName = current
-            nodeDelay = list.firstOrNull { it.name == current }?.delay ?: -1
+            val byName = list.associateBy { it.name }
+            val groups = list.filter {
+                it.isGroup && !it.now.isNullOrBlank() &&
+                    !com.mihomo.gateway.data.policy.ProxyCatalog.isInternalGroup(it.name) &&
+                    it.name != "GLOBAL"
+            }
+            val nested = groups.flatMap { it.all }.toSet()
+            val topLevel = groups.filter { it.name !in nested }
+            val start = topLevel.firstOrNull { !com.mihomo.gateway.model.ProxyNames.isInfoNode(it.now.orEmpty()) }
+                ?: topLevel.firstOrNull()
+                ?: groups.firstOrNull()
+            var current = start?.now
+            val seen = mutableSetOf<String>()
+            while (current != null && seen.add(current)) {
+                val next = byName[current]
+                if (next?.isGroup == true) current = next.now else break
+            }
+            nodeName = current?.takeUnless { com.mihomo.gateway.model.ProxyNames.isInfoNode(it) }.orEmpty()
+            nodeDelay = byName[nodeName]?.delay ?: -1
         }
         _state.update {
             it.copy(
@@ -189,6 +206,15 @@ class DiagnosticsViewModel(
             appendLine("时间: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())}")
             appendLine("内核: ${s.version.ifBlank { "-" }}  运行: ${if (s.running) "是" else "否"}")
             appendLine("API 延迟: ${if (s.latencyMs >= 0) "${s.latencyMs}ms" else "-"}")
+            if (s.nodeName.isNotBlank() || s.nodeDelay >= 0) {
+                appendLine(
+                    "当前节点: ${s.nodeName.ifBlank { "-" }} / " +
+                        (if (s.nodeDelay >= 0) "${s.nodeDelay}ms" else "-")
+                )
+            }
+            if (s.quicRejects >= 0) appendLine("QUIC 拒绝包数: ${s.quicRejects}")
+            if (s.dnsFallbackFailures >= 0) appendLine("DNS fallback 失败: ${s.dnsFallbackFailures}")
+            appendLine("UDP 代理: ${if (s.udpProxyEnabled) "开" else "关"}")
             s.error?.let { appendLine("错误: $it") }
             _clientIpv6.value?.let { ipv6 ->
                 appendLine()
@@ -205,6 +231,28 @@ class DiagnosticsViewModel(
                 appendLine("规则快照:")
                 appendLine(s.rules)
             }
+            val recentLogs = runCatching { logStore.tailText(60) }.getOrDefault("")
+            if (recentLogs.isNotBlank()) {
+                appendLine()
+                appendLine("最近客户端日志:")
+                appendLine(recentLogs)
+            }
         }
+    }
+
+    /** 诊断包：zip 内包含 report.txt 与持久化的客户端 logs.txt。 */
+    fun buildDiagnosticPackage(): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(output).use { zip ->
+            fun put(name: String, text: String) {
+                zip.putNextEntry(java.util.zip.ZipEntry(name))
+                zip.write(text.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            put("report.txt", buildReport())
+            val logs = runCatching { logStore.tailText(2000) }.getOrDefault("")
+            put("logs.txt", logs.ifBlank { "(无客户端日志)" })
+        }
+        return output.toByteArray()
     }
 }

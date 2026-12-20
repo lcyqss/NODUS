@@ -33,6 +33,12 @@ interface GatewayController {
     /** UDP 全量代理：在 UDP/QUIC 代理基础上扩展到所有 UDP（实验特性）。 */
     suspend fun setUdpProxyAll(enabled: Boolean): Result<Unit>
 
+    /** 指定下发规则的网关接口（留空自动检测热点/LAN 接口）。 */
+    suspend fun setGatewayInterface(iface: String): Result<Unit>
+
+    /** 当前设备可用于网关的接口列表（带 IPv4 地址的 wlan / ap 等）。 */
+    suspend fun availableInterfaces(): List<String>
+
     /** 切换运行模式（rule/global/direct），同时写回 config.yaml，避免 reload 后回退。 */
     suspend fun setRuntimeMode(mode: String): Result<Unit>
     suspend fun detectUpstreamRa(): Boolean
@@ -44,12 +50,22 @@ interface GatewayController {
 
     /** 从 /data/adb/mihomo/gateway.conf 读取真实生效的配置（模式 / IPv6 拦截）。 */
     suspend fun readConf(): GatewayConf
+
+    /** 同 readConf，但文件不存在时返回 null（用于避免运行时目录被清理时误把设置重置为默认值）。 */
+    suspend fun readConfOrNull(): GatewayConf?
 }
 
 internal fun applyModeLine(text: String, mode: String): String {
     val lines = text.lines().toMutableList()
     val index = lines.indexOfFirst { it.trimEnd().startsWith("mode:") }
     if (index >= 0) lines[index] = "mode: $mode" else lines.add(0, "mode: $mode")
+    return lines.joinToString("\n")
+}
+
+internal fun applyTproxyPortLine(text: String, port: Int = AppConfig.TPROXY_PORT): String {
+    val lines = text.lines().toMutableList()
+    val index = lines.indexOfFirst { it.trimStart().startsWith("tproxy-port:") }
+    if (index >= 0) lines[index] = "tproxy-port: $port" else lines.add(0, "tproxy-port: $port")
     return lines.joinToString("\n")
 }
 
@@ -66,11 +82,18 @@ class GatewayControllerImpl(
     private val mutex = Mutex()
 
     override suspend fun start(): Result<Unit> = mutex.withLock {
-        if (_state.value.running) return@withLock Result.success(Unit)
+        // 状态可能因内核被外部杀死而滞后；确认 API 真正存活才跳过启动
+        if (_state.value.running && api.version().isSuccess) return@withLock Result.success(Unit)
         Log.i(TAG, "start")
         val result = shell.run("sh $base/start.sh")
         if (result.code != 0) {
-            _state.update { it.copy(error = "启动失败: ${result.stdout.take(200)}") }
+            _state.update {
+                it.copy(
+                    running = false,
+                    version = "",
+                    error = "启动失败: ${result.stdout.take(200)}"
+                )
+            }
             return Result.failure(IllegalStateException("start failed"))
         }
         val ready = waitReady()
@@ -134,10 +157,18 @@ class GatewayControllerImpl(
     }
 
     override suspend fun setBlockIpv6(enabled: Boolean): Result<Unit> = mutex.withLock {
+        val previous = runCatching { readConf() }.getOrElse { GatewayConf() }
         val value = if (enabled) "1" else "0"
         val result = shell.run("sh $base/conf.sh BLOCK_IPV6 $value")
         if (result.code != 0) return Result.failure(IllegalStateException(result.stdout.take(200)))
-        shell.run("sh $base/apply.sh")
+        val applied = applyFirewallIfRunning()
+        if (applied != null && applied.code != 0) {
+            restoreConf(previous)
+            _state.update { it.copy(blockIpv6 = previous.blockIpv6) }
+            return Result.failure(
+                IllegalStateException(applied.stdout.take(200).ifBlank { "应用规则失败" })
+            )
+        }
         _state.update { it.copy(blockIpv6 = enabled) }
         Result.success(Unit)
     }
@@ -189,18 +220,29 @@ class GatewayControllerImpl(
     }
 
     override suspend fun setDirectPrivateLan(enabled: Boolean): Result<Unit> = mutex.withLock {
+        val previous = runCatching { readConf() }.getOrElse { GatewayConf() }
         val wrote = shell.run("sh $base/conf.sh DIRECT_PRIVATE ${if (enabled) "1" else "0"}")
         if (wrote.code != 0) {
             return Result.failure(IllegalStateException(wrote.stdout.take(200)))
         }
-        val applied = shell.run("sh $base/apply.sh", 30_000)
-        if (applied.code != 0) {
-            return Result.failure(IllegalStateException(applied.stdout.take(200)))
+        val applied = applyFirewallIfRunning()
+        if (applied != null && applied.code != 0) {
+            restoreConf(previous)
+            return Result.failure(
+                IllegalStateException(applied.stdout.take(200).ifBlank { "应用规则失败" })
+            )
         }
         Result.success(Unit)
     }
 
     override suspend fun setUdpProxy(enabled: Boolean): Result<Unit> = mutex.withLock {
+        val previous = runCatching { readConf() }.getOrElse { GatewayConf() }
+        if (enabled) {
+            // TPROXY 规则指向 7895，必须先确保内核配置里存在 tproxy-port 并监听
+            ensureTproxyPort().onFailure {
+                return Result.failure(IllegalStateException("写入 TPROXY 端口失败: ${it.message}"))
+            }
+        }
         val wrote = shell.run("sh $base/conf.sh UDP_PROXY ${if (enabled) "1" else "0"}")
         if (wrote.code != 0) {
             return Result.failure(IllegalStateException(wrote.stdout.take(200)))
@@ -209,23 +251,56 @@ class GatewayControllerImpl(
         if (!enabled) {
             shell.run("sh $base/conf.sh UDP_PROXY_ALL 0")
         }
-        val applied = shell.run("sh $base/apply.sh", 30_000)
-        if (applied.code != 0) {
-            return Result.failure(IllegalStateException(applied.stdout.take(200)))
+        val applied = applyFirewallIfRunning()
+        if (applied != null && applied.code != 0) {
+            restoreConf(previous)
+            return Result.failure(
+                IllegalStateException(applied.stdout.take(200).ifBlank { "应用规则失败" })
+            )
         }
         Result.success(Unit)
     }
 
     override suspend fun setUdpProxyAll(enabled: Boolean): Result<Unit> = mutex.withLock {
+        val previous = runCatching { readConf() }.getOrElse { GatewayConf() }
         val wrote = shell.run("sh $base/conf.sh UDP_PROXY_ALL ${if (enabled) "1" else "0"}")
         if (wrote.code != 0) {
             return Result.failure(IllegalStateException(wrote.stdout.take(200)))
         }
-        val applied = shell.run("sh $base/apply.sh", 30_000)
-        if (applied.code != 0) {
-            return Result.failure(IllegalStateException(applied.stdout.take(200)))
+        val applied = applyFirewallIfRunning()
+        if (applied != null && applied.code != 0) {
+            restoreConf(previous)
+            return Result.failure(
+                IllegalStateException(applied.stdout.take(200).ifBlank { "应用规则失败" })
+            )
         }
         Result.success(Unit)
+    }
+
+    private suspend fun ensureTproxyPort(): Result<Unit> =
+        configTransaction.mutate(
+            reason = "UDP 代理端口",
+            reload = true
+        ) { text -> applyTproxyPortLine(text, AppConfig.TPROXY_PORT) to Unit }
+            .map { Unit }
+
+    private suspend fun applyFirewallIfRunning(): com.mihomo.gateway.core.ShellResult? {
+        if (!coreRunning()) return null
+        return shell.run("sh $base/apply.sh", 30_000)
+    }
+
+    private suspend fun coreRunning(): Boolean =
+        shell.run("pidof mihomo >/dev/null 2>&1 && echo yes || echo no", 5_000).stdout.trim() == "yes"
+
+    private suspend fun restoreConf(conf: GatewayConf) {
+        shell.run(
+            "sh $base/conf.sh IFACE '${conf.iface.filter { it.isLetterOrDigit() }}'; " +
+                "sh $base/conf.sh UDP_PROXY ${if (conf.udpProxy) "1" else "0"}; " +
+                "sh $base/conf.sh UDP_PROXY_ALL ${if (conf.udpProxyAll) "1" else "0"}; " +
+                "sh $base/conf.sh DIRECT_PRIVATE ${if (conf.directPrivateLan) "1" else "0"}; " +
+                "sh $base/conf.sh BLOCK_IPV6 ${if (conf.blockIpv6) "1" else "0"}"
+        )
+        if (coreRunning()) shell.run("sh $base/apply.sh", 30_000)
     }
 
     override suspend fun applyRules(): Result<Unit> {
@@ -234,8 +309,11 @@ class GatewayControllerImpl(
         else Result.failure(IllegalStateException(result.stdout.take(200)))
     }
 
-    override suspend fun readConf(): GatewayConf {
+    override suspend fun readConf(): GatewayConf = readConfOrNull() ?: GatewayConf()
+
+    override suspend fun readConfOrNull(): GatewayConf? {
         val text = shell.run("cat $base/gateway.conf 2>/dev/null").stdout
+        if (text.isBlank()) return null
         val map = text.lineSequence()
             .mapNotNull { line ->
                 val idx = line.indexOf('=')
@@ -255,8 +333,34 @@ class GatewayControllerImpl(
         val directPrivate = map["DIRECT_PRIVATE"]?.trim() == "1"
         val udpProxy = map["UDP_PROXY"]?.trim() == "1"
         val udpProxyAll = map["UDP_PROXY_ALL"]?.trim() == "1"
-        return GatewayConf(mode, block, ipv6Gateway, directPrivate, udpProxy, udpProxyAll)
+        val iface = map["IFACE"]?.trim().orEmpty()
+        return GatewayConf(mode, block, ipv6Gateway, directPrivate, udpProxy, udpProxyAll, iface)
     }
+
+    override suspend fun setGatewayInterface(iface: String): Result<Unit> = mutex.withLock {
+        val clean = iface.trim().filter { it.isLetterOrDigit() }
+        val previous = runCatching { readConf() }.getOrElse { GatewayConf() }
+        val wrote = shell.run("sh $base/conf.sh IFACE '$clean'")
+        if (wrote.code != 0) {
+            return Result.failure(IllegalStateException(wrote.stdout.take(200)))
+        }
+        val applied = applyFirewallIfRunning()
+        if (applied != null && applied.code != 0) {
+            restoreConf(previous)
+            return Result.failure(
+                IllegalStateException(applied.stdout.take(200).ifBlank { "应用规则失败" })
+            )
+        }
+        Result.success(Unit)
+    }
+
+    override suspend fun availableInterfaces(): List<String> =
+        shell.run(". $base/common.sh 2>/dev/null; IFACE=; list_gateways 2>/dev/null", 8_000)
+            .stdout.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .toList()
 
     override suspend fun cleanup(): Result<Unit> {
         val result = shell.run("sh $base/cleanup.sh", 30_000)

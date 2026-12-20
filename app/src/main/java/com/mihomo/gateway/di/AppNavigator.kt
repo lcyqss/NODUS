@@ -16,6 +16,9 @@ class AppNavigator {
     private val _proxyNode = MutableStateFlow<String?>(null)
     val proxyNode: StateFlow<String?> = _proxyNode.asStateFlow()
 
+    private val _rulesSection = MutableStateFlow<Int?>(null)
+    val rulesSection: StateFlow<Int?> = _rulesSection.asStateFlow()
+
     fun selectTab(index: Int) {
         _tab.value = index
     }
@@ -27,5 +30,15 @@ class AppNavigator {
 
     fun consumeProxyNode() {
         _proxyNode.value = null
+    }
+
+    /** 跳转到分流页指定分段（0 设备策略 / 1 规则 / 2 域名策略）。 */
+    fun openRulesSection(section: Int) {
+        _rulesSection.value = section
+        _tab.value = 2
+    }
+
+    fun consumeRulesSection() {
+        _rulesSection.value = null
     }
 }

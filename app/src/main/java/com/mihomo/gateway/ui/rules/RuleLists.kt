@@ -1,6 +1,7 @@
 package com.mihomo.gateway.ui.rules
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +42,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.model.CustomRule
@@ -48,10 +52,12 @@ import com.mihomo.gateway.model.RuleKind
 import com.mihomo.gateway.ui.components.EmptyState
 import com.mihomo.gateway.ui.components.SearchBar
 import com.mihomo.gateway.ui.icons.GwIcon
+import com.mihomo.gateway.ui.theme.warningColor
 @Composable
 internal fun CustomRulesList(
     rules: List<CustomRule>,
     conflicts: Set<String>,
+    invalidTargets: Set<String> = emptySet(),
     onToggle: (CustomRule, Boolean) -> Unit,
     onMove: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit,
@@ -80,6 +86,7 @@ internal fun CustomRulesList(
     ) {
         items(rules, key = { it.id }) { rule ->
             val conflict = conflicts.contains(rule.key().uppercase())
+            val invalidTarget = rule.id in invalidTargets
             val dragging = draggingId == rule.id
             Row(
                 Modifier
@@ -110,10 +117,16 @@ internal fun CustomRulesList(
                             }
                         )
                     }
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(
                         if (dragging) MaterialTheme.colorScheme.surfaceVariant
                         else MaterialTheme.colorScheme.surface
+                    )
+                    .border(
+                        1.dp,
+                        if (dragging) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        RoundedCornerShape(16.dp)
                     )
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -135,7 +148,11 @@ internal fun CustomRulesList(
                         )
                         if (conflict) {
                             Spacer(Modifier.width(4.dp))
-                            RuleTag("重复", WarnColor)
+                            RuleTag("重复", warningColor())
+                        }
+                        if (invalidTarget) {
+                            Spacer(Modifier.width(4.dp))
+                            RuleTag("目标失效", MaterialTheme.colorScheme.error)
                         }
                         Spacer(Modifier.weight(1f))
                         CompactSwitch(checked = rule.enabled) { onToggle(rule, it) }
@@ -151,10 +168,14 @@ internal fun CustomRulesList(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        RuleAction("✎", MaterialTheme.colorScheme.primary) { onEdit(rule) }
-                        RuleAction("↑") { onMove(rule.id, true) }
-                        RuleAction("↓") { onMove(rule.id, false) }
-                        RuleAction("✕", MaterialTheme.colorScheme.error) { onDelete(rule.id) }
+                        RuleAction("✎", description = "编辑规则", color = MaterialTheme.colorScheme.primary) {
+                            onEdit(rule)
+                        }
+                        RuleAction("↑", description = "上移规则") { onMove(rule.id, true) }
+                        RuleAction("↓", description = "下移规则") { onMove(rule.id, false) }
+                        RuleAction("✕", description = "删除规则", color = MaterialTheme.colorScheme.error) {
+                            onDelete(rule.id)
+                        }
                     }
                 }
             }
@@ -206,14 +227,16 @@ private fun RuleTag(text: String, color: Color, modifier: Modifier = Modifier) {
 @Composable
 private fun RuleAction(
     label: String,
+    description: String = label,
     color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit
 ) {
     Box(
         Modifier
-            .size(28.dp)
+            .size(32.dp)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick),
+            .clickable(onClickLabel = description, onClick = onClick)
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = color)
@@ -236,8 +259,8 @@ private fun ruleTypeColor(type: String): Color = when {
 
 @Composable
 internal fun BuiltInRulesList(rules: List<RuleInfo>) {
-    var query by remember { mutableStateOf("") }
-    var typeFilter by remember { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var typeFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val types = remember(rules) { rules.map { it.type }.distinct() }
     val filtered = remember(rules, query, typeFilter) {
         rules.filter { rule ->
@@ -301,12 +324,14 @@ internal fun BuiltInRulesList(rules: List<RuleInfo>) {
         contentPadding = PaddingValues(bottom = 12.dp)
     ) {
         items(filtered) { rule ->
+            val shape = RoundedCornerShape(14.dp)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(shape)
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(10.dp),
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 RuleTag(rule.type, ruleTypeColor(rule.type))

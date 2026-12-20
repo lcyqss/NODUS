@@ -3,6 +3,7 @@ package com.mihomo.gateway.ui.rules
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.backup.RuleExportCodec
 import com.mihomo.gateway.data.config.ConfigCoordinator
 import com.mihomo.gateway.data.policy.ProxyCatalog
 import com.mihomo.gateway.data.repo.RuleRepository
@@ -22,6 +23,8 @@ data class RulesUiState(
     val custom: List<CustomRule> = emptyList(),
     val conflicts: Set<String> = emptySet(),
     val targets: List<String> = emptyList(),
+    /** 当前订阅实际可用的全部策略目标（含未进入选择器截断列表的节点）；内核不可用时为空。 */
+    val knownTargets: Set<String> = emptySet(),
     val mode: String = "rule",
     val loading: Boolean = true,
     val applying: Boolean = false,
@@ -65,7 +68,6 @@ class RulesViewModel(
                 )
             }
         }
-        load()
     }
 
     fun clearMessage() {
@@ -73,14 +75,24 @@ class RulesViewModel(
     }
 
     fun load() {
+        if (_state.value.applying) return
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = null)
             val builtIn = api.rules().getOrElse {
                 _state.value = _state.value.copy(loading = false, error = it.message)
                 return@launch
             }
-            val proxies = api.proxies().getOrNull().orEmpty()
+            val proxiesResult = api.proxies().getOrNull()
+            val proxies = proxiesResult.orEmpty()
             val targets = ProxyCatalog.targetNames(proxies)
+            val knownTargets = if (proxiesResult == null) {
+                emptySet()
+            } else {
+                buildSet {
+                    addAll(targets)
+                    proxies.forEach { if (!it.isGroup && it.name.isNotBlank()) add(it.name) }
+                }
+            }
             val mode = api.configs().getOrNull()?.mode ?: "rule"
             val conflicts = ruleRepository.conflicts()
             val appliedLines = ruleRepository.appliedRuleLines()
@@ -94,6 +106,7 @@ class RulesViewModel(
                 custom = ruleRepository.rules.value,
                 conflicts = conflicts,
                 targets = targets,
+                knownTargets = knownTargets,
                 mode = mode,
                 loading = false,
                 dirty = !applied
@@ -105,6 +118,50 @@ class RulesViewModel(
         ruleRepository.add(kind, value, target, noResolve)
             .onSuccess { _state.value = _state.value.copy(message = "已添加，记得点右上角「应用」") }
             .onFailure { _state.value = _state.value.copy(message = "添加失败: ${it.message}") }
+
+    fun exportRules(): String = RuleExportCodec.encode(ruleRepository.rules.value)
+
+    fun importRules(raw: String, replace: Boolean) {
+        val decoded = RuleExportCodec.decode(raw).getOrElse {
+            _state.value = _state.value.copy(message = "导入失败: ${it.message}")
+            return
+        }
+        val imported = decoded.items.map { item ->
+            CustomRule(
+                id = java.util.UUID.randomUUID().toString(),
+                kind = item.kind,
+                value = item.value.trim(),
+                target = item.target.trim(),
+                enabled = item.enabled,
+                noResolve = item.noResolve
+            )
+        }
+        val existing = ruleRepository.rules.value
+        val next = if (replace) {
+            imported
+        } else {
+            val keys = existing
+                .map { Triple(it.kind, it.value.trim(), it.target.trim()) }
+                .toMutableSet()
+            existing + imported.filter { keys.add(Triple(it.kind, it.value.trim(), it.target.trim())) }
+        }
+        val result = ruleRepository.replaceAll(next)
+        if (result.isFailure) {
+            _state.value = _state.value.copy(message = "导入失败: ${result.exceptionOrNull()?.message}")
+            return
+        }
+        val added = if (replace) imported.size else next.size - existing.size
+        val known = _state.value.knownTargets
+        val invalid = if (known.isEmpty()) 0 else imported.count { it.target !in known }
+        _state.value = _state.value.copy(
+            message = buildString {
+                append(if (replace) "已覆盖导入 $added 条规则" else "已追加导入 $added 条规则")
+                if (decoded.skipped > 0) append("，跳过无效 ${decoded.skipped} 条")
+                if (invalid > 0) append("；$invalid 条目标策略当前不存在")
+                append("，记得点右上角「应用」")
+            }
+        )
+    }
 
     fun addTemplate(name: String) {
         val items = TEMPLATES[name] ?: return
@@ -160,6 +217,7 @@ class RulesViewModel(
 
     fun setEnabled(rule: CustomRule, enabled: Boolean) {
         ruleRepository.update(rule.copy(enabled = enabled))
+            .onFailure { _state.value = _state.value.copy(message = "保存失败: ${it.message}") }
     }
 
     fun update(rule: CustomRule): Result<Unit> =
@@ -169,11 +227,13 @@ class RulesViewModel(
 
     fun delete(id: String) {
         ruleRepository.delete(id)
-        _state.value = _state.value.copy(message = "已删除，记得点右上角「应用」")
+            .onSuccess { _state.value = _state.value.copy(message = "已删除，记得点右上角「应用」") }
+            .onFailure { _state.value = _state.value.copy(message = "删除失败: ${it.message}") }
     }
 
     fun move(id: String, up: Boolean) {
         ruleRepository.move(id, up)
+            .onFailure { _state.value = _state.value.copy(message = "移动失败: ${it.message}") }
     }
 
     fun apply() {
@@ -184,18 +244,26 @@ class RulesViewModel(
             val result = configCoordinator.apply("自定义规则")
             if (result.isSuccess) {
                 appliedSnapshot = ruleRepository.rules.value
-                ruleRepository.markApplied()
             }
             val conflicts = ruleRepository.conflicts()
             val ok = result.isSuccess
+            val message = if (ok) {
+                val count = appliedSnapshot.count { it.enabled }
+                val commit = result.getOrNull()
+                when (commit) {
+                    is com.mihomo.gateway.data.config.ConfigCommit.Applied ->
+                        if (commit.reloaded) "已应用 $count 条自定义规则"
+                        else "已写入配置，网关启动后生效（$count 条）"
+                    com.mihomo.gateway.data.config.ConfigCommit.Unchanged -> "规则配置无变化"
+                    null -> "已应用 $count 条自定义规则"
+                }
+            } else {
+                "应用失败: ${result.exceptionOrNull()?.message}"
+            }
             _state.value = _state.value.copy(
                 applying = false,
                 dirty = if (ok) false else _state.value.dirty,
-                message = if (ok) {
-                    "已应用 ${appliedSnapshot.count { it.enabled }} 条自定义规则"
-                } else {
-                    "应用失败: ${result.exceptionOrNull()?.message}"
-                },
+                message = message,
                 conflicts = conflicts
             )
         }

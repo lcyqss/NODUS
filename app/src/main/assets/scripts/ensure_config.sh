@@ -22,15 +22,42 @@ set_key allow-lan "true"
 set_key bind-address "'*'"
 
 grep -q '^external-ui:' "$CFG" || sed -i "/^external-controller:/a external-ui: ui" "$CFG"
-# dns 下可能已有 listen（IPv6 网关开启时是 [::]:1053），不能再插一条
-grep -qE '^ *listen:' "$CFG" || sed -i "s/^\( *\)enable: true/\1enable: true\n\1listen: 0.0.0.0:1053/" "$CFG"
+# dns 下可能已有 listen（IPv6 网关开启时是 [::]:1053），不能再插一条；只改 dns 段
+if ! grep -qE '^[[:space:]]*listen:' "$CFG"; then
+  awk '
+    function indentof(s) { match(s, /^[[:space:]]*/); return substr(s, 1, RLENGTH) }
+    BEGIN { in_dns=0; added=0 }
+    /^dns:[[:space:]]*$/ { in_dns=1; print; next }
+    in_dns && /^[^[:space:]#]/ { in_dns=0 }
+    in_dns && !added && /^[[:space:]]*enable:[[:space:]]*true[[:space:]]*$/ {
+      print
+      print indentof($0) "listen: 0.0.0.0:1053"
+      added=1
+      next
+    }
+    { print }
+  ' "$CFG" > "$CFG.tmp" && mv -f "$CFG.tmp" "$CFG"
+fi
 # 修复历史重复：同时存在 [::] 和 0.0.0.0 时删掉多余的 IPv4 行
 if grep -q 'listen: "\[::\]:1053"' "$CFG"; then
   sed -i '/^ *listen: 0\.0\.0\.0:1053$/d' "$CFG"
 fi
 
 # fake-ip TTL：默认 1 秒会让客户端频繁重新解析，调大到 60 秒减少 DNS 抖动
-grep -q 'fake-ip-ttl:' "$CFG" || sed -i '/^dns:/a\    fake-ip-ttl: 60' "$CFG"
+# 用 dns 段已有的子项缩进插入（订阅原文 4 空格、模板/dump 后 2 空格）
+if ! grep -q 'fake-ip-ttl:' "$CFG"; then
+  awk '
+    function indentof(s) { match(s, /^[[:space:]]*/); return substr(s, 1, RLENGTH) }
+    BEGIN { in_dns=0; added=0 }
+    /^dns:[[:space:]]*$/ { in_dns=1; print; next }
+    in_dns && /^[^[:space:]#]/ { in_dns=0 }
+    in_dns && !added && /^[[:space:]]+[A-Za-z0-9_-]+:/ {
+      print indentof($0) "fake-ip-ttl: 60"
+      added=1
+    }
+    { print }
+  ' "$CFG" > "$CFG.tmp" && mv -f "$CFG.tmp" "$CFG"
+fi
 
 # fallback 改 DoH：UDP 53 经代理容易被节点/UDP 限制拖慢，TLS 443 更稳定
 # 注意：结构化配置里 fallback 是 block list，不能只替换首行，否则会留下

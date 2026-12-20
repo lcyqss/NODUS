@@ -14,12 +14,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import com.mihomo.gateway.data.repo.RuleRepository
 import com.mihomo.gateway.data.store.SettingsStore
+import com.mihomo.gateway.data.store.UpdateHistoryRecord
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.AppSettings
 import com.mihomo.gateway.model.IpMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class SettingsViewModel(
@@ -55,12 +57,40 @@ class SettingsViewModel(
         viewModelScope.launch {
             _ipv6RaBlocked.value = gateway.detectUpstreamRa()
         }
+        viewModelScope.launch { syncFromConf() }
         viewModelScope.launch {
-            val conf = runCatching { gateway.readConf() }.getOrNull() ?: return@launch
-            store.update {
-                if (it.ipv6Gateway == conf.ipv6Gateway && it.blockIpv6 == conf.blockIpv6) it
-                else it.copy(ipv6Gateway = conf.ipv6Gateway, blockIpv6 = conf.blockIpv6)
+            _availableIfaces.value = runCatching { gateway.availableInterfaces() }.getOrDefault(emptyList())
+        }
+    }
+
+    fun setGatewayInterface(iface: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            val result = gateway.setGatewayInterface(iface)
+            if (result.isSuccess) {
+                _gatewayIface.value = iface.trim()
+                _message.value = "网关接口: ${iface.ifBlank { "自动" }}${stoppedSuffix()}"
+            } else {
+                _message.value = "设置失败: ${result.exceptionOrNull()?.message}"
             }
+            _busy.value = false
+        }
+    }
+
+    /** 以 gateway.conf 为准同步设置，避免界面显示的开关与实际防火墙状态不一致。 */
+    private suspend fun syncFromConf() {
+        val conf = runCatching { gateway.readConfOrNull() }.getOrNull() ?: return
+        _gatewayIface.value = conf.iface
+        store.update { s ->
+            val next = s.copy(
+                ipMode = conf.mode,
+                ipv6Gateway = conf.ipv6Gateway,
+                blockIpv6 = conf.blockIpv6,
+                directPrivateLan = conf.directPrivateLan,
+                udpProxy = conf.udpProxy,
+                udpProxyAll = conf.udpProxyAll
+            )
+            if (next == s) s else next
         }
     }
 
@@ -68,23 +98,51 @@ class SettingsViewModel(
         _message.value = null
     }
 
+    fun showMessage(text: String) {
+        _message.value = text
+    }
+
+    private fun stoppedSuffix(): String =
+        if (gateway.state.value.running) "" else "（网关未运行，启动后生效）"
+
     private val _runtimeMode = MutableStateFlow("rule")
     val runtimeMode: StateFlow<String> = _runtimeMode.asStateFlow()
 
+    private val _gatewayIface = MutableStateFlow("")
+    val gatewayIface: StateFlow<String> = _gatewayIface.asStateFlow()
+
+    private val _availableIfaces = MutableStateFlow<List<String>>(emptyList())
+    val availableIfaces: StateFlow<List<String>> = _availableIfaces.asStateFlow()
+
+    private val _history = MutableStateFlow<List<UpdateHistoryRecord>>(emptyList())
+    val history: StateFlow<List<UpdateHistoryRecord>> = _history.asStateFlow()
+
+    fun refreshHistory() {
+        _history.value = runCatching { AppContainer.updateHistory.all() }.getOrDefault(emptyList())
+    }
+
     init {
+        refreshHistory()
         viewModelScope.launch {
-            api.configs().onSuccess { _runtimeMode.value = it.mode }
+            _availableIfaces.value = runCatching { gateway.availableInterfaces() }.getOrDefault(emptyList())
+        }
+        viewModelScope.launch {
+            val saved = runCatching { store.settings.first().runtimeMode }.getOrDefault("rule")
+            if (_runtimeMode.value != saved) _runtimeMode.value = saved
+            api.configs().onSuccess { info ->
+                _runtimeMode.value = info.mode
+                store.update { if (it.runtimeMode == info.mode) it else it.copy(runtimeMode = info.mode) }
+            }
+        }
+        viewModelScope.launch {
+            store.settings.map { it.runtimeMode }.collect { mode ->
+                if (_runtimeMode.value != mode) _runtimeMode.value = mode
+            }
         }
         viewModelScope.launch {
             _ipv6RaBlocked.value = gateway.detectUpstreamRa()
         }
-        viewModelScope.launch {
-            val conf = runCatching { gateway.readConf() }.getOrNull() ?: return@launch
-            store.update {
-                if (it.ipv6Gateway == conf.ipv6Gateway && it.blockIpv6 == conf.blockIpv6) it
-                else it.copy(ipv6Gateway = conf.ipv6Gateway, blockIpv6 = conf.blockIpv6)
-            }
-        }
+        viewModelScope.launch { syncFromConf() }
     }
 
     fun refreshHealth() {
@@ -120,7 +178,8 @@ class SettingsViewModel(
             gateway.setRuntimeMode(mode)
                 .onSuccess {
                     _runtimeMode.value = mode
-                    _message.value = "运行模式: ${modeLabel(mode)}"
+                    store.update { if (it.runtimeMode == mode) it else it.copy(runtimeMode = mode) }
+                    _message.value = "运行模式: ${modeLabel(mode)}${stoppedSuffix()}"
                 }
                 .onFailure { _message.value = "切换失败: ${it.message}" }
             _busy.value = false
@@ -130,9 +189,11 @@ class SettingsViewModel(
     fun setMode(mode: IpMode) {
         viewModelScope.launch {
             _busy.value = true
-            store.update { it.copy(ipMode = mode) }
             val result = gateway.setIpMode(mode)
-            _message.value = if (result.isSuccess) "已切换: ${mode.label}"
+            if (result.isSuccess) {
+                store.update { it.copy(ipMode = mode) }
+            }
+            _message.value = if (result.isSuccess) "已切换: ${mode.label}${stoppedSuffix()}"
             else "切换失败: ${result.exceptionOrNull()?.message}"
             _busy.value = false
         }
@@ -155,7 +216,7 @@ class SettingsViewModel(
                 }
             }
             _message.value = if (result.isSuccess) {
-                if (enabled) "局域网 IPv6 代理已开启" else "局域网 IPv6 代理已关闭"
+                (if (enabled) "局域网 IPv6 代理已开启" else "局域网 IPv6 代理已关闭") + stoppedSuffix()
             } else {
                 "设置失败: ${result.exceptionOrNull()?.message}"
             }
@@ -171,7 +232,7 @@ class SettingsViewModel(
             if (result.isSuccess) {
                 store.update { it.copy(blockIpv6 = enabled) }
             }
-            _message.value = if (result.isSuccess) "IPv6 拦截: ${if (enabled) "开" else "关"}"
+            _message.value = if (result.isSuccess) "IPv6 拦截: ${if (enabled) "开" else "关"}${stoppedSuffix()}"
             else "设置失败: ${result.exceptionOrNull()?.message}"
             _busy.value = false
         }
@@ -185,7 +246,7 @@ class SettingsViewModel(
                 store.update { it.copy(directPrivateLan = enabled) }
             }
             _message.value = if (result.isSuccess) {
-                if (enabled) "内网直连已开启" else "内网直连已关闭"
+                (if (enabled) "内网直连已开启" else "内网直连已关闭") + stoppedSuffix()
             } else {
                 "设置失败: ${result.exceptionOrNull()?.message}"
             }
@@ -204,7 +265,7 @@ class SettingsViewModel(
                 }
             }
             _message.value = if (result.isSuccess) {
-                if (enabled) "UDP/QUIC 代理已开启" else "UDP/QUIC 代理已关闭"
+                (if (enabled) "UDP/QUIC 代理已开启" else "UDP/QUIC 代理已关闭") + stoppedSuffix()
             } else {
                 "设置失败: ${result.exceptionOrNull()?.message}"
             }
@@ -220,7 +281,7 @@ class SettingsViewModel(
                 store.update { it.copy(udpProxyAll = enabled) }
             }
             _message.value = if (result.isSuccess) {
-                if (enabled) "UDP 全量代理已开启" else "UDP 全量代理已关闭"
+                (if (enabled) "UDP 全量代理已开启" else "UDP 全量代理已关闭") + stoppedSuffix()
             } else {
                 "设置失败: ${result.exceptionOrNull()?.message}"
             }
@@ -263,6 +324,7 @@ class SettingsViewModel(
 
     fun restoreBackup(json: String) {
         viewModelScope.launch {
+            _busy.value = true
             val result = runCatching {
                 val backup = BackupCodec.decode(json)
                     .getOrElse { throw IllegalArgumentException(it.message) }
@@ -277,6 +339,12 @@ class SettingsViewModel(
                         s.subName ?: current.subName
                     )
                     store.update { c ->
+                        val nextUdpProxy = s.udpProxy ?: c.udpProxy
+                        val nextUdpAll = if (nextUdpProxy) {
+                            s.udpProxyAll ?: c.udpProxyAll
+                        } else {
+                            false
+                        }
                         c.copy(
                             subscriptionUrl = s.subscriptionUrl ?: c.subscriptionUrl,
                             subName = activeName,
@@ -285,7 +353,11 @@ class SettingsViewModel(
                             ipMode = s.ipMode
                                 ?.let { raw -> runCatching { IpMode.valueOf(raw) }.getOrNull() }
                                 ?: c.ipMode,
-                            blockIpv6 = s.blockIpv6 ?: c.blockIpv6,
+                            runtimeMode = s.runtimeMode
+                                ?.takeIf { it in setOf("rule", "global", "direct") }
+                                ?: c.runtimeMode,
+                            blockIpv6 = if (s.ipv6Gateway == true) false
+                            else (s.blockIpv6 ?: c.blockIpv6),
                             ipv6Gateway = s.ipv6Gateway ?: c.ipv6Gateway,
                             updateIntervalHours = s.updateIntervalHours ?: c.updateIntervalHours,
                             autoStart = s.autoStart ?: c.autoStart,
@@ -299,21 +371,27 @@ class SettingsViewModel(
                             policyIntervalSec = s.policyIntervalSec ?: c.policyIntervalSec,
                             ipFollowIntervalSec = s.ipFollowIntervalSec ?: c.ipFollowIntervalSec,
                             directPrivateLan = s.directPrivateLan ?: c.directPrivateLan,
-                            udpProxy = s.udpProxy ?: c.udpProxy,
-                            udpProxyAll = s.udpProxyAll ?: c.udpProxyAll,
+                            udpProxy = nextUdpProxy,
+                            udpProxyAll = nextUdpAll,
                             autoCleanIdle = s.autoCleanIdle ?: c.autoCleanIdle,
                             autoCleanThreshold = s.autoCleanThreshold ?: c.autoCleanThreshold
                         )
                     }
                 }
 
-                backup.rules.forEach { rule ->
-                    ruleRepository.add(rule.kind, rule.value, rule.target, rule.noResolve)
-                    if (!rule.enabled) {
-                        ruleRepository.rules.value
-                            .firstOrNull { it.kind == rule.kind && it.value == rule.value }
-                            ?.let { ruleRepository.update(it.copy(enabled = false)) }
+                if (backup.rulesPresent) {
+                    val restoredRules = backup.rules.map { rule ->
+                        com.mihomo.gateway.model.CustomRule(
+                            id = java.util.UUID.randomUUID().toString(),
+                            kind = rule.kind,
+                            value = rule.value,
+                            target = rule.target,
+                            enabled = rule.enabled,
+                            noResolve = rule.noResolve
+                        )
                     }
+                    ruleRepository.replaceAll(restoredRules)
+                        .onFailure { throw IllegalStateException("规则恢复失败: ${it.message}") }
                 }
 
                 // 恢复后把地址族 / IPv6 拦截真正应用到网关
@@ -326,33 +404,54 @@ class SettingsViewModel(
                         .onFailure { throw IllegalStateException("订阅恢复失败: ${it.message}") }
                     ensureActiveNodes(activeProfile)
                 }
-                runCatching { gateway.setIpMode(restored.ipMode) }
+                gateway.setIpMode(restored.ipMode).onFailure {
+                    throw IllegalStateException("地址族恢复失败: ${it.message}")
+                }
                 // 先恢复 IPv6 代理、再恢复拦截：关闭代理会强制打开拦截，
                 // 顺序反了会把备份里的「拦截=关」覆盖成「开」。
-                runCatching { gateway.setIpv6Gateway(restored.ipv6Gateway) }
+                gateway.setIpv6Gateway(restored.ipv6Gateway).onFailure {
+                    throw IllegalStateException("IPv6 代理恢复失败: ${it.message}")
+                }
                 if (!restored.ipv6Gateway) {
-                    runCatching { gateway.setBlockIpv6(restored.blockIpv6) }
+                    gateway.setBlockIpv6(restored.blockIpv6).onFailure {
+                        throw IllegalStateException("IPv6 拦截恢复失败: ${it.message}")
+                    }
                 }
                 backup.settings?.directPrivateLan?.let { enabled ->
-                    runCatching { gateway.setDirectPrivateLan(enabled) }
+                    gateway.setDirectPrivateLan(enabled).onFailure {
+                        throw IllegalStateException("内网直连恢复失败: ${it.message}")
+                    }
                 }
-                backup.settings?.udpProxy?.let { enabled ->
-                    runCatching { gateway.setUdpProxy(enabled) }
-                    val all = if (enabled) backup.settings?.udpProxyAll ?: false else false
-                    runCatching { gateway.setUdpProxyAll(all) }
+                if (backup.settings?.udpProxy != null || backup.settings?.udpProxyAll != null) {
+                    gateway.setUdpProxy(restored.udpProxy).onFailure {
+                        throw IllegalStateException("UDP 代理恢复失败: ${it.message}")
+                    }
+                    if (restored.udpProxy) {
+                        gateway.setUdpProxyAll(restored.udpProxyAll).onFailure {
+                            throw IllegalStateException("UDP 全量代理恢复失败: ${it.message}")
+                        }
+                    }
                 }
                 backup.settings?.runtimeMode?.let { mode ->
                     gateway.setRuntimeMode(mode)
                         .onFailure { throw IllegalStateException("运行模式恢复失败: ${it.message}") }
                     _runtimeMode.value = mode
                 }
+                if (backup.settings?.runtimeMode == null) {
+                    _runtimeMode.value = restored.runtimeMode
+                }
                 configCoordinator.apply("配置恢复")
                     .onFailure { throw IllegalStateException("配置恢复后应用失败: ${it.message}") }
+            }
+            if (result.isFailure) {
+                // 失败时以实际 gateway.conf 为准同步回来，避免界面显示已恢复但实际未生效
+                syncFromConf()
             }
             _message.value = result.fold(
                 onSuccess = { "配置已恢复" },
                 onFailure = { "恢复失败: ${it.message}" }
             )
+            _busy.value = false
         }
     }
     /**

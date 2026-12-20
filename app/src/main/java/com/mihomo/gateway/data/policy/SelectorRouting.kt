@@ -96,29 +96,41 @@ class SelectorEvaluator(
         now: Long = System.currentTimeMillis()
     ): Int = withContext(Dispatchers.IO) {
         var changed = 0
-        targets.asSequence()
-            .filter { it.maxDelayMs > 0 && it.primaryGroup.isNotBlank() && it.fallbackGroup.isNotBlank() }
-            .forEach { target ->
-                val interval = target.intervalSec.takeIf { it > 0 }
-                    ?: defaultIntervalSec.coerceIn(30, 300)
-                if (now - (lastEvaluated[target.key] ?: 0L) < interval * 1000L) {
-                    return@forEach
-                }
-                lastEvaluated[target.key] = now
-
-                val delays = api.groupDelay(target.primaryGroup).getOrNull().orEmpty()
-                val best = delays.values.filter { it > 0 }.minOrNull() ?: -1
-                val desired = if (best in 1..target.maxDelayMs) target.primaryGroup else target.fallbackGroup
-
-                // 防抖：同一策略 60 秒内最多切换一次
-                if (now - (lastSwitched[target.key] ?: 0L) < 60_000L) {
-                    return@forEach
-                }
-                if (api.select(target.rootGroup, desired).isSuccess) {
-                    lastSwitched[target.key] = now
-                    changed++
-                }
+        val activeTargets = targets.filter {
+            it.maxDelayMs > 0 && it.primaryGroup.isNotBlank() && it.fallbackGroup.isNotBlank()
+        }
+        if (activeTargets.isEmpty()) return@withContext 0
+        val currentSelection = runCatching {
+            api.proxies().getOrNull()?.associate { it.name to it.now }
+        }.getOrNull()
+        activeTargets.forEach { target ->
+            val interval = target.intervalSec.takeIf { it > 0 }
+                ?: defaultIntervalSec.coerceIn(30, 300)
+            if (now - (lastEvaluated[target.key] ?: 0L) < interval * 1000L) {
+                return@forEach
             }
+            lastEvaluated[target.key] = now
+
+            // 延迟探测失败时保持现状，不能把瞬时 API 错误误判为“主组不可用”
+            val delayResult = api.groupDelay(target.primaryGroup)
+            if (delayResult.isFailure) return@forEach
+            val delays = delayResult.getOrThrow()
+            val best = delays.values.filter { it > 0 }.minOrNull() ?: -1
+            val desired = if (best in 1..target.maxDelayMs) target.primaryGroup else target.fallbackGroup
+
+            // 已经选中目标组时不重复调用 select，也不重置防抖计时
+            val current = currentSelection?.get(target.rootGroup)
+            if (current != null && current == desired) return@forEach
+
+            // 防抖：同一策略 60 秒内最多切换一次
+            if (now - (lastSwitched[target.key] ?: 0L) < 60_000L) {
+                return@forEach
+            }
+            if (api.select(target.rootGroup, desired).isSuccess) {
+                lastSwitched[target.key] = now
+                changed++
+            }
+        }
         changed
     }
 

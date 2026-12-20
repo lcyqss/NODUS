@@ -92,6 +92,8 @@ class CoreUpdateRepositoryImpl(
                 ?: fetchDigest(client, tag, name)
                 ?: fetchDigest(directClient, tag, name)
             Result.success(CoreUpdateInfo(tag, name, url, digest))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -162,6 +164,8 @@ class CoreUpdateRepositoryImpl(
             }
             if (out.length() < 10_000_000L) error("内核文件大小异常")
             Result.success(out)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.CustomRule
 import com.mihomo.gateway.ui.components.SegmentedControl
 import com.mihomo.gateway.ui.components.BottomMessage
@@ -38,21 +40,35 @@ import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
 import com.mihomo.gateway.ui.icons.GwIcon
 import com.mihomo.gateway.ui.policy.DevicePolicyScreen
 import com.mihomo.gateway.ui.policy.DevicePolicyViewModel
+import com.mihomo.gateway.ui.theme.successColor
+import com.mihomo.gateway.ui.theme.warningColor
 import kotlinx.coroutines.delay
-
-internal val WarnColor = Color(0xFFEA580C)
-internal val OkColor = Color(0xFF16A34A)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RulesScreen(vm: RulesViewModel = viewModel()) {
     val state by vm.state.collectAsState()
-    var section by remember { mutableIntStateOf(1) }
-    var tab by remember { mutableStateOf(0) }
+    var section by rememberSaveable { mutableIntStateOf(1) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
     var showSheet by remember { mutableStateOf(false) }
+    var showTransfer by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<CustomRule?>(null) }
     val policyVm: DevicePolicyViewModel = viewModel()
+
+    val invalidTargets = remember(state.custom, state.knownTargets) {
+        if (state.knownTargets.isEmpty()) emptySet()
+        else state.custom.filter { it.target !in state.knownTargets }.map { it.id }.toSet()
+    }
+
+    // Activity 级 ViewModel 跨 Tab 复用：每次进入分流页刷新订阅规则/目标/运行模式
+    LaunchedEffect(Unit) { vm.load() }
+    val pendingSection by AppContainer.navigator.rulesSection.collectAsState()
+    LaunchedEffect(pendingSection) {
+        val target = pendingSection ?: return@LaunchedEffect
+        section = target.coerceIn(0, 2)
+        AppContainer.navigator.consumeRulesSection()
+    }
 
     Box(
         Modifier
@@ -77,7 +93,7 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
                 com.mihomo.gateway.ui.domain.DomainPolicyScreen()
             }
         } else {
-            SummaryLine(state)
+            SummaryLine(state, invalidTargets.size)
             if (state.mode != "rule") ModeWarning(state.mode)
 
             Spacer(Modifier.height(10.dp))
@@ -91,7 +107,7 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
                 if (tab == 0) {
                     Spacer(Modifier.width(4.dp))
                     IconButton(onClick = { showSheet = true }, enabled = !state.applying) {
-                        GwIcon(GwIcon.Plus, tint = MaterialTheme.colorScheme.primary)
+                        GwIcon(GwIcon.Plus, tint = MaterialTheme.colorScheme.primary, contentDescription = "添加规则")
                     }
                     if (state.dirty || state.applying) {
                         Spacer(Modifier.width(2.dp))
@@ -103,10 +119,6 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
             }
 
             if (tab == 0) {
-                state.message?.let {
-                    Spacer(Modifier.height(6.dp))
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
                 state.error?.let {
                     Spacer(Modifier.height(6.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -119,6 +131,7 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
                 CustomRulesList(
                     rules = state.custom,
                     conflicts = state.conflicts,
+                    invalidTargets = invalidTargets,
                     onToggle = vm::setEnabled,
                     onMove = vm::move,
                     onDelete = vm::delete,
@@ -147,9 +160,24 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
                 onTemplate = { name ->
                     vm.addTemplate(name)
                     showSheet = false
+                },
+                onTransfer = {
+                    showSheet = false
+                    showTransfer = true
                 }
             )
         }
+    }
+
+    if (showTransfer) {
+        RuleTransferDialog(
+            initialJson = vm.exportRules(),
+            onImport = { raw, replace ->
+                vm.importRules(raw, replace)
+                showTransfer = false
+            },
+            onDismiss = { showTransfer = false }
+        )
     }
 
     if (showAdd) {
@@ -184,8 +212,10 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
 
 /** 汇总收敛成一行：条数 · 启用 · 重复 · 生效状态。 */
 @Composable
-private fun SummaryLine(state: RulesUiState) {
+private fun SummaryLine(state: RulesUiState, invalidTargetCount: Int) {
     val enabled = state.custom.count { it.enabled }
+    val warn = warningColor()
+    val ok = successColor()
     Row(
         Modifier
             .fillMaxWidth()
@@ -195,13 +225,19 @@ private fun SummaryLine(state: RulesUiState) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         StatColumn("自定义", state.custom.size.toString())
-        Spacer(Modifier.width(26.dp))
+        Spacer(Modifier.width(18.dp))
         StatColumn("启用", enabled.toString())
-        Spacer(Modifier.width(26.dp))
+        Spacer(Modifier.width(18.dp))
         StatColumn(
             "重复",
             state.conflicts.size.toString(),
-            if (state.conflicts.isEmpty()) MaterialTheme.colorScheme.onSurface else WarnColor
+            if (state.conflicts.isEmpty()) MaterialTheme.colorScheme.onSurface else warn
+        )
+        Spacer(Modifier.width(18.dp))
+        StatColumn(
+            "失效",
+            invalidTargetCount.toString(),
+            if (invalidTargetCount == 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
         )
         Spacer(Modifier.weight(1f))
         Text(
@@ -213,8 +249,8 @@ private fun SummaryLine(state: RulesUiState) {
             style = MaterialTheme.typography.labelSmall,
             color = when {
                 state.applying -> MaterialTheme.colorScheme.primary
-                state.dirty -> WarnColor
-                else -> OkColor
+                state.dirty -> warn
+                else -> ok
             }
         )
     }

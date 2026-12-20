@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("app.cash.paparazzi")
 }
 
 val keystorePropsFile = rootProject.file("keystore/keystore.properties")
@@ -64,6 +65,24 @@ android {
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
+    }
+}
+
+// Paparazzi 通过 ANDROID_HOME / ANDROID_SDK_ROOT 查找本地 Android SDK；
+// 从 local.properties 自动注入，保证没有设置环境变量时单测/截图测试也能运行。
+val resolvedAndroidSdk: String? = run {
+    val env = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
+    if (!env.isNullOrBlank()) return@run env
+    val propsFile = rootProject.file("local.properties")
+    if (!propsFile.exists()) return@run null
+    val props = Properties()
+    propsFile.inputStream().use { props.load(it) }
+    props.getProperty("sdk.dir")?.takeIf { it.isNotBlank() }
+}
+tasks.withType<Test>().configureEach {
+    if (!resolvedAndroidSdk.isNullOrBlank()) {
+        environment("ANDROID_HOME", resolvedAndroidSdk)
+        environment("ANDROID_SDK_ROOT", resolvedAndroidSdk)
     }
 }
 

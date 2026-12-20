@@ -75,8 +75,22 @@ class ConfigTransaction(
             if (reload && running) {
                 val reloaded = api.reloadConfigs()
                 if (reloaded.isFailure) {
-                    shell.run("cp -f $backup $base/config.yaml", 20_000)
-                    api.reloadConfigs()
+                    val restore = shell.run("cp -f $backup $base/config.yaml", 20_000)
+                    if (restore.code != 0) {
+                        return@withLock Result.failure(
+                            IllegalStateException(
+                                "$reason 重载失败，回滚配置也失败: ${reloaded.exceptionOrNull()?.message}"
+                            )
+                        )
+                    }
+                    val rollbackReload = api.reloadConfigs()
+                    if (rollbackReload.isFailure) {
+                        return@withLock Result.failure(
+                            IllegalStateException(
+                                "$reason 重载失败，回滚重载也失败: ${rollbackReload.exceptionOrNull()?.message}"
+                            )
+                        )
+                    }
                     return@withLock Result.failure(
                         IllegalStateException(
                             "$reason 重载失败，已回滚: ${reloaded.exceptionOrNull()?.message}"

@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.core.HealthReport
 import com.mihomo.gateway.data.repo.CoreUpdateInfo
+import com.mihomo.gateway.data.store.UpdateHistoryRecord
 import com.mihomo.gateway.model.AppSettings
 
 /** 通用单选弹窗：iOS 设置里的「取值选择」。 */
@@ -191,26 +192,87 @@ internal fun CoreRollbackDialog(
     )
 }
 
+private fun formatHistoryRecord(record: UpdateHistoryRecord): String {
+    val outcome = if (record.success) "成功" else "失败"
+    return buildString {
+        append(formatGeoTime(record.time))
+        append(" · ")
+        append(record.category)
+        append(" · ")
+        append(record.title)
+        append(" · ")
+        append(outcome)
+        if (record.detail.isNotBlank()) {
+            append("\n  ")
+            append(record.detail)
+        }
+    }
+}
+
 @Composable
 internal fun GeoHistoryDialog(
     settings: AppSettings,
+    history: List<UpdateHistoryRecord> = emptyList(),
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Geo 更新记录") },
         text = {
-            Text(
-                buildString {
-                    appendLine("上次检查：${formatGeoTime(settings.geoLastCheckAt)}")
-                    appendLine("结果：${geoResultLabel(settings.geoLastResult, settings.geoLastVersion)}")
-                    if (settings.geoLastError.isNotBlank()) {
-                        appendLine()
-                        appendLine("错误：")
-                        append(settings.geoLastError)
-                    }
-                }.trim()
-            )
+            Column(
+                Modifier
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    buildString {
+                        appendLine("上次检查：${formatGeoTime(settings.geoLastCheckAt)}")
+                        appendLine("结果：${geoResultLabel(settings.geoLastResult, settings.geoLastVersion)}")
+                        if (settings.geoLastError.isNotBlank()) {
+                            appendLine()
+                            appendLine("错误：")
+                            appendLine(settings.geoLastError)
+                        }
+                        val geoHistory = history.filter { it.category == "Geo" }
+                        if (geoHistory.isNotEmpty()) {
+                            appendLine()
+                            appendLine("历史记录：")
+                            geoHistory.forEach { appendLine(formatHistoryRecord(it)) }
+                        }
+                    }.trim(),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
+
+@Composable
+internal fun UpdateHistoryDialog(
+    records: List<UpdateHistoryRecord>,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("更新记录") },
+        text = {
+            Column(
+                Modifier
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                if (records.isEmpty()) {
+                    Text("暂无更新记录", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(
+                        records.joinToString("\n\n") { formatHistoryRecord(it) },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("关闭") }
@@ -249,6 +311,48 @@ internal fun GeoUpdateDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+internal fun HelpDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("使用帮助") },
+        text = {
+            Column(
+                Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    buildString {
+                        appendLine("基本使用")
+                        appendLine("1. 手机开启热点，或其他设备连接同一局域网。")
+                        appendLine("2. 首页点击电源启动网关，客户端流量经 mihomo 透明代理。")
+                        appendLine("3. 旁路由需把终端网关/DNS 指向手机 IP；该模式尚未完整验证。")
+                        appendLine()
+                        appendLine("权限与稳定性")
+                        appendLine("· 通知权限：用于常驻通知和启停操作按钮。")
+                        appendLine("· 电池优化白名单：避免息屏后前台服务被系统清理。")
+                        appendLine("· 需要 root（Magisk / KernelSU）；首次启动会解压内核与脚本。")
+                        appendLine()
+                        appendLine("分流说明")
+                        appendLine("· 首页运行模式：规则 / 全局 / 直连。")
+                        appendLine("· 自定义规则优先于订阅规则；修改后需点「应用」。")
+                        appendLine("· 设备策略按 MAC 独立生效；域名策略仅对普通设备生效。")
+                        appendLine()
+                        appendLine("排障")
+                        appendLine("· 设置 → 诊断 → 运行健康：检查 DNS、端口、代理与规则。")
+                        appendLine("· 设置 → 诊断 → 日志：查看实时日志并导出。")
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("知道了") }
         }
     )
 }

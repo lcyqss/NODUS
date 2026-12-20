@@ -8,7 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mihomo.gateway.model.ConditionTemplate
 import com.mihomo.gateway.model.DomainMatchKind
 import com.mihomo.gateway.model.DomainPattern
 import com.mihomo.gateway.model.DomainPolicy
@@ -84,7 +84,8 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     ) {
     Column(
         Modifier
-            .fillMaxWidth()
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
     ) {
         Row(
@@ -108,10 +109,6 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
                 editingIsNew = true
                 editing = vm.newPolicy()
             }) { Text("添加") }
-        }
-
-        state.message?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
 
         if (conflicts.isNotEmpty()) {
@@ -184,7 +181,10 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
                 isNew = editingIsNew,
                 targets = state.targets,
                 tags = state.tags,
+                templates = state.templates,
                 matchNodes = vm::matchNodes,
+                onSaveTemplate = { name, expr -> vm.saveTemplate(name, expr) },
+                onDeleteTemplate = vm::deleteTemplate,
                 busy = state.busy,
                 onSave = {
                     vm.save(it)
@@ -257,76 +257,25 @@ private fun DomainPolicyListCard(
     onMoveDown: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .alpha(if (policy.enabled) 1f else 0.55f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (policy.enabled) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline
-                    )
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                policy.displayName,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!policy.enabled) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "已停用",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            Switch(checked = policy.enabled, onCheckedChange = onToggle)
-            Spacer(Modifier.width(4.dp))
-            Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.outline)
-        }
-        Spacer(Modifier.height(2.dp))
-        Text(
-            domainSummary(policy),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            targetSummary(policy, tags, primaryCount, fallbackCount),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (policy.mode == DomainTargetMode.SELECTOR && primaryCount + fallbackCount == 0) {
-            Text(
-                "没有匹配节点，策略不会生效",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-            )
-        }
-        Spacer(Modifier.height(2.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    SharedPolicyCard(
+        title = policy.displayName,
+        subtitle = domainSummary(policy),
+        detail = targetSummary(policy, tags, primaryCount, fallbackCount),
+        enabled = policy.enabled,
+        onToggle = onToggle,
+        onClick = onClick,
+        warning = if (policy.mode == DomainTargetMode.SELECTOR && primaryCount + fallbackCount == 0) {
+            "没有匹配节点，策略不会生效"
+        } else {
+            null
+        },
+        actions = {
             PolicySmallAction("上移", onClick = onMoveUp)
             PolicySmallAction("下移", onClick = onMoveDown)
             Spacer(Modifier.weight(1f))
             PolicySmallAction("删除", onClick = onDelete, error = true)
         }
-    }
+    )
 }
 
 
@@ -336,7 +285,10 @@ private fun DomainPolicyEditor(
     isNew: Boolean,
     targets: List<String>,
     tags: List<NodeTag>,
+    templates: List<ConditionTemplate>,
     matchNodes: (TagExpr?) -> List<com.mihomo.gateway.data.catalog.NodeInfo>,
+    onSaveTemplate: (String, TagExpr) -> Unit,
+    onDeleteTemplate: (String) -> Unit,
     busy: Boolean,
     onSave: (DomainPolicy) -> Unit,
     onDismiss: () -> Unit
@@ -393,7 +345,7 @@ private fun DomainPolicyEditor(
                         placeholder = { Text("可选，例如 流媒体", style = MaterialTheme.typography.bodyMedium) },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     SectionLabel("域名")
@@ -438,10 +390,13 @@ private fun DomainPolicyEditor(
                             primary = primary,
                             fallback = fallback,
                             tags = tags,
+                            templates = templates,
                             matchCount = { matchNodes(it).size },
                             matchNodes = { matchNodes(it) },
                             onPrimaryChange = { primary = it },
-                            onFallbackChange = { fallback = it }
+                            onFallbackChange = { fallback = it },
+                            onSaveTemplate = onSaveTemplate,
+                            onDeleteTemplate = onDeleteTemplate
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

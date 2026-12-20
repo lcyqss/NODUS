@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import java.io.File
@@ -89,8 +90,14 @@ class DevicePolicyRepositoryImpl(
     private val base: String = AppConfig.BASE_DIR
 ) : DevicePolicyRepository {
 
-    /** 上次写入配置的 MAC→IP 映射；null 表示尚未从现有配置读取。 */
+    /** 上次成功应用的策略状态 key（策略 id → mode/target/ip）；null 表示尚未从磁盘读取。 */
     private var appliedIps: Map<String, String>? = null
+
+    /** 本次 renderContribution 实际写入配置的状态 key，避免 apply 耗时期间 IP 变化导致记录错位。 */
+    private var pendingAppliedKeys: Map<String, String>? = null
+
+    private val appliedStateFile: File
+        get() = File(context.filesDir, "applied_device_ips.txt")
 
     override val policies: Flow<List<DevicePolicy>> =
         settings.settings.map { DevicePolicyCodec.decode(it.devicePolicies) }
@@ -120,15 +127,14 @@ class DevicePolicyRepositoryImpl(
         if (policies.isEmpty()) return@withContext emptyList()
         val allNodes = catalog.nodes()
         val allTags = tagRepository.allTags(allNodes)
-        val missingTag = policies.any { policy ->
-            (exprIds(policy.primary.expr) + exprIds(policy.fallback.expr)).any { tagId ->
-                allTags.none { it.id == tagId }
-            }
-        }
+        val knownTagIds = allTags.map { it.id }.toSet()
         val neighborsByMac = neighbors.resolve().values
             .filter { it.mac.isNotBlank() && it.ip.isNotBlank() }
             .groupBy { it.mac.lowercase() }
         policies.map { policy ->
+            // 内置类型标签由当前节点类型动态生成；订阅里暂时没有该类型时视为空匹配，而不是标签被删
+            val missingTag = (exprIds(policy.primary.expr) + exprIds(policy.fallback.expr))
+                .any { tagId -> tagId !in knownTagIds && !tagId.startsWith("__type_") }
             val primary = allNodes.filter { node ->
                 !ProxyCatalog.isInfoNode(node.name) &&
                     tagRepository.matches(allTags, policy.primary.expr, node)
@@ -212,16 +218,26 @@ class DevicePolicyRepositoryImpl(
 
     override fun invalidateAppliedState() {
         appliedIps = null
+        pendingAppliedKeys = null
+        runCatching { appliedStateFile.delete() }
     }
 
     override suspend fun renderContribution(base: String): Result<DeviceContribution> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 val validPlans = runtime().filter {
                     it.policy.enabled &&
                         (it.policy.mode == DeviceRoutingMode.DIRECT || it.targetGroup != null)
                 }
-                buildContribution(base, validPlans)
+                val contribution = buildContribution(base, validPlans)
+                pendingAppliedKeys = validPlans.associate {
+                    it.policy.id to appliedKey(it.ip, it.ipv6s, it.policy.mode, it.targetGroup)
+                }
+                Result.success(contribution)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
             }
         }
 
@@ -229,14 +245,29 @@ class DevicePolicyRepositoryImpl(
         writeMacRules(contribution.macPolicy, contribution.directDns)
 
     override suspend fun markApplied() {
-        val validPlans = runtime().filter {
+        val keys = pendingAppliedKeys ?: runtime().filter {
             it.policy.enabled &&
                 (it.policy.mode == DeviceRoutingMode.DIRECT || it.targetGroup != null)
-        }
-        appliedIps = validPlans.associate {
+        }.associate {
             it.policy.id to appliedKey(it.ip, it.ipv6s, it.policy.mode, it.targetGroup)
         }
+        appliedIps = keys
+        pendingAppliedKeys = null
+        runCatching {
+            val obj = JSONObject()
+            keys.forEach { (id, key) -> obj.put(id, key) }
+            appliedStateFile.writeText(obj.toString())
+        }
     }
+
+    private fun readAppliedState(): Map<String, String> = runCatching {
+        if (!appliedStateFile.exists()) {
+            emptyMap()
+        } else {
+            val obj = JSONObject(appliedStateFile.readText())
+            obj.keys().asSequence().associateWith { obj.optString(it) }
+        }
+    }.getOrDefault(emptyMap())
 
     /** 纯构建配置片段，不写盘。 */
     private fun buildContribution(
@@ -262,35 +293,9 @@ class DevicePolicyRepositoryImpl(
                 (it.policy.mode == DeviceRoutingMode.DIRECT || it.targetGroup != null)
         }
         if (plans.isEmpty()) return@withContext Result.success(false)
-        if (appliedIps == null) appliedIps = readAppliedIps()
+        if (appliedIps == null) appliedIps = readAppliedState()
         val changed = plans.any { appliedIps?.get(it.policy.id) != appliedKey(it.ip, it.ipv6s, it.policy.mode, it.targetGroup) }
         Result.success(changed)
-    }
-
-    /** 从现有 config 的 SRC-IP 规则反推已生效的 IP，避免进程重启后误判。 */
-    private suspend fun readAppliedIps(): Map<String, String> {
-        val text = shell.run("cat $base/config.yaml 2>/dev/null").stdout
-        if (text.isBlank()) return emptyMap()
-        val result = mutableMapOf<String, String>()
-        DevicePolicyCodec.decode(settings.settings.first().devicePolicies).forEach { policy ->
-            val base = groupName(policy)
-            val regex = Regex("""^-\s*SRC-IP-CIDR6?,([^/]+)/\d+,($base(?:_[pf])?)$""")
-            var ip: String? = null
-            val ipv6s = mutableListOf<String>()
-            text.lineSequence().forEach { line ->
-                val match = regex.find(line.trim()) ?: return@forEach
-                val addr = match.groupValues[1]
-                if (addr.contains(":")) {
-                    if (!ipv6s.contains(addr)) ipv6s += addr
-                } else {
-                    ip = addr
-                }
-            }
-            if (ip != null || ipv6s.isNotEmpty()) {
-                result[policy.id] = appliedKey(ip, ipv6s, policy.mode, null)
-            }
-        }
-        return result
     }
     private fun exprIds(expr: TagExpr?): Set<String> = when (expr) {
         null -> emptySet()
@@ -324,7 +329,7 @@ class DevicePolicyRepositoryImpl(
     ).target
 
     private fun groupName(policy: DevicePolicy): String =
-        "__dev_" + policy.id.replace("-", "").take(10)
+        "__dev_" + policySlug(policy.id)
 
     private fun pickIp(ips: List<String>): String? =
         ips.firstOrNull { IPV4.matches(it) }
@@ -340,13 +345,6 @@ class DevicePolicyRepositoryImpl(
         (root["rules"] as? List<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
             ?: emptyList()
     }.getOrDefault(emptyList())
-
-    private fun ruleLine(ip: String, target: String?): String {
-        if (target.isNullOrBlank() || ip.isBlank()) return ""
-        // mihomo 不支持 SRC-IP-CIDR6；SRC-IP-CIDR 可接受 IPv6 CIDR
-        return if (ip.contains(":")) "SRC-IP-CIDR,$ip/128,$target"
-        else "SRC-IP-CIDR,$ip/32,$target"
-    }
 
     private fun appliedKey(
         ip: String?,
@@ -367,7 +365,13 @@ class DevicePolicyRepositoryImpl(
                 10_000
             )
             if (copy.code != 0) error("写入 MAC 策略失败")
-            shell.run("sh $base/apply.sh", 30_000)
+            // 内核未运行时不安装防火墙规则；启动时 start.sh 会统一应用新策略文件
+            if (coreRunning()) {
+                val applied = shell.run("sh $base/apply.sh", 30_000)
+                if (applied.code != 0) {
+                    error("应用网关规则失败: ${applied.stdout.take(200).ifBlank { "code=${applied.code}" }}")
+                }
+            }
             Unit
         }
     }

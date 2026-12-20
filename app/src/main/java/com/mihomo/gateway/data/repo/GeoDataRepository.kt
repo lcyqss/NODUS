@@ -105,8 +105,9 @@ class GeoDataRepositoryImpl(
 
             val c = cache.absolutePath
             val command = """
-                [ -f $base/GeoIP.dat ] && cp -f $base/GeoIP.dat $base/GeoIP.dat.bak
-                [ -f $base/GeoSite.dat ] && cp -f $base/GeoSite.dat $base/GeoSite.dat.bak
+                set -e
+                if [ -f $base/GeoIP.dat ]; then cp -f $base/GeoIP.dat $base/GeoIP.dat.bak; fi
+                if [ -f $base/GeoSite.dat ]; then cp -f $base/GeoSite.dat $base/GeoSite.dat.bak; fi
                 cp -f $c/GeoIP.dat $base/GeoIP.dat.new && mv -f $base/GeoIP.dat.new $base/GeoIP.dat
                 cp -f $c/GeoSite.dat $base/GeoSite.dat.new && mv -f $base/GeoSite.dat.new $base/GeoSite.dat
                 chmod 644 $base/GeoIP.dat $base/GeoSite.dat
@@ -127,6 +128,8 @@ class GeoDataRepositoryImpl(
                 )
             }
             Result.success(GeoUpdateResult(version, geoIP.length(), geoSite.length()))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         } finally {

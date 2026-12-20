@@ -14,6 +14,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 enum class GwIcon {
@@ -26,9 +28,15 @@ enum class GwIcon {
 fun GwIcon(
     icon: GwIcon,
     modifier: Modifier = Modifier.size(24.dp),
-    tint: Color = LocalContentColor.current
+    tint: Color = LocalContentColor.current,
+    contentDescription: String? = null
 ) {
-    Canvas(modifier.size(24.dp)) {
+    val semanticsModifier = if (contentDescription != null) {
+        Modifier.semantics { this.contentDescription = contentDescription }
+    } else {
+        Modifier
+    }
+    Canvas(modifier.size(24.dp).then(semanticsModifier)) {
         val s = size.minDimension
         val stroke = s * 0.09f
         when (icon) {

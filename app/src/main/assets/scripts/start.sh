@@ -26,7 +26,19 @@ if ! validate_config "$BASE/config.yaml"; then
   done
 fi
 
-sh "$BASE/apply.sh"
+BIN=$BASE/mihomo
+CFG=$BASE/config.yaml
+LOG=$BASE/mihomo.log
+if ! pidof mihomo >/dev/null 2>&1; then
+  echo "$(date '+%F %T') starting mihomo" >> "$LOG"
+  (setsid "$BIN" -d "$BASE" -f "$CFG" </dev/null >>"$LOG" 2>&1 &)
+  sleep 2
+fi
+if ! sh "$BASE/apply.sh"; then
+  echo "$(date '+%F %T') apply failed, stopping gateway" >> "$LOG"
+  sh "$BASE/stop.sh" >/dev/null 2>&1
+  exit 1
+fi
 
 pkill -f "$BASE/watchdog.sh" 2>/dev/null
 sleep 1

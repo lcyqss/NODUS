@@ -7,6 +7,8 @@ LOG=$BASE/mihomo.log
 IPT=/system/bin/iptables
 IP6=/system/bin/ip6tables
 MACFILE=$BASE/mac-policy.tsv
+# 必须使用 Android netd 未占用的高位 fwmark 位（低 20 位被 netd 网络/权限标记使用）
+MARK=0x800000
 
 # 串行化 apply：设置切换、策略保存、网络事件可能同时触发，
 # 并发执行会把 iptables 链刷成半成品（DNS 劫持有了、TCP 重定向没加）。
@@ -15,7 +17,13 @@ acquire_lock() {
   i=0
   while ! mkdir "$LOCK" 2>/dev/null; do
     old=$(cat "$LOCK/pid" 2>/dev/null)
-    if [ -n "$old" ] && ! kill -0 "$old" 2>/dev/null; then
+    if [ -z "$old" ]; then
+      # mkdir 后进程立刻崩溃会留下空 pid：给正常写入留 2 秒后回收
+      if [ "$i" -ge 10 ]; then
+        rm -rf "$LOCK"
+        continue
+      fi
+    elif ! kill -0 "$old" 2>/dev/null; then
       rm -rf "$LOCK"
       continue
     fi
@@ -27,15 +35,17 @@ acquire_lock() {
     sleep 0.2
   done
   echo $$ > "$LOCK/pid"
-  trap 'rm -rf "$LOCK"' EXIT INT TERM
+  trap 'rm -rf "$LOCK"' EXIT
+  trap 'rm -rf "$LOCK"; exit 1' INT TERM
   return 0
 }
 acquire_lock || exit 1
 
+# 内核未运行时只跳过防火墙规则：start.sh 负责显式启动内核。
+# 避免停止网关后修改设置/规则时被 apply.sh 意外拉起 mihomo。
 if ! pidof mihomo >/dev/null 2>&1; then
-  echo "$(date '+%F %T') starting mihomo" >> "$LOG"
-  (setsid "$BIN" -d "$BASE" -f "$CFG" </dev/null >>"$LOG" 2>&1 &)
-  sleep 2
+  echo "$(date '+%F %T') apply failed: mihomo not running" >> "$LOG"
+  exit 1
 fi
 
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
@@ -113,11 +123,6 @@ for IF in $(list_gateways); do
     while IFS="$TAB" read -r MAC MODE P4 P6 IP4; do
       [ -z "$MAC" ] && continue
       case "$MODE" in
-        direct)
-          $IPT -w -t nat -A MIHOMO_NAT -i "$IF" -p tcp -m mac --mac-source "$MAC" -j RETURN
-          $IPT -w -t nat -A MIHOMO_NAT -i "$IF" -p udp -m mac --mac-source "$MAC" --dport 53 -j RETURN
-          $IPT -w -A MIHOMO_FWD -i "$IF" -m mac --mac-source "$MAC" -p udp --dport 443 -j RETURN
-          ;;
         global|rule)
           case "$P4" in ''|*[!0-9]*) continue ;; esac
           $IPT -w -t nat -A MIHOMO_NAT -i "$IF" -p tcp -m mac --mac-source "$MAC" \
@@ -126,10 +131,10 @@ for IF in $(list_gateways); do
             case "$P6" in ''|*[!0-9]*) ;; *)
               if [ "$UDP_PROXY_ALL" = "1" ]; then
                 $IPT -w -t mangle -A MIHOMO_TPROXY4 -i "$IF" -p udp -m mac --mac-source "$MAC" \
-                  -j TPROXY --on-port "$P6" --tproxy-mark 0x1/0x1
+                  -j TPROXY --on-port "$P6" --tproxy-mark "$MARK/$MARK"
               else
                 $IPT -w -t mangle -A MIHOMO_TPROXY4 -i "$IF" -p udp -m mac --mac-source "$MAC" --dport 443 \
-                  -j TPROXY --on-port "$P6" --tproxy-mark 0x1/0x1
+                  -j TPROXY --on-port "$P6" --tproxy-mark "$MARK/$MARK"
               fi
               ;;
             esac
@@ -144,10 +149,10 @@ for IF in $(list_gateways); do
   if [ "$UDP_PROXY" = "1" ]; then
     if [ "$UDP_PROXY_ALL" = "1" ]; then
       $IPT -w -t mangle -A MIHOMO_TPROXY4 -i "$IF" -s "$NET" ! -d "$NET" -p udp \
-        -j TPROXY --on-port 7895 --tproxy-mark 0x1/0x1
+        -j TPROXY --on-port 7895 --tproxy-mark "$MARK/$MARK"
     else
       $IPT -w -t mangle -A MIHOMO_TPROXY4 -i "$IF" -s "$NET" ! -d "$NET" -p udp --dport 443 \
-        -j TPROXY --on-port 7895 --tproxy-mark 0x1/0x1
+        -j TPROXY --on-port 7895 --tproxy-mark "$MARK/$MARK"
     fi
   else
     $IPT -w -A MIHOMO_FWD -i "$IF" -s "$NET" ! -d "$NET" -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
@@ -159,13 +164,16 @@ for IF in $(list_gateways); do
   fi
 done
 
-# IPv4 UDP/QUIC TPROXY 的策略路由：只处理标记为 0x1 的 UDP 443
+# IPv4 UDP/QUIC TPROXY 的策略路由：只处理本脚本标记的 UDP 流量。
+# 不能用低位 mark（如旧版 0x1/0x1）：Android netd 的 fwmark 也占用低位
+# （如 wlan0 的 0x10069），会误把本机流量送入 table 100 的 local default，
+# 导致手机自身服务与局域网访问中断。
+ip rule del fwmark 0x1/0x1 table 100 priority 9999 2>/dev/null
+ip rule del fwmark "$MARK/$MARK" table 100 priority 9999 2>/dev/null
 if [ "$UDP_PROXY" = "1" ]; then
-  ip rule del fwmark 0x1/0x1 table 100 priority 9999 2>/dev/null
-  ip rule add fwmark 0x1/0x1 table 100 priority 9999 2>/dev/null
+  ip rule add fwmark "$MARK/$MARK" table 100 priority 9999 2>/dev/null
   ip route replace local default dev lo table 100 2>/dev/null
 else
-  ip rule del fwmark 0x1/0x1 table 100 priority 9999 2>/dev/null
   ip route del local default dev lo table 100 2>/dev/null
 fi
 
@@ -211,9 +219,13 @@ if [ "$IPV6_GATEWAY" = "1" ] && [ -x "$BASE/ipv6.sh" ]; then
   # 会让客户端优先走 IPv6 然后全部 network unreachable。
   if ip -6 route show default 2>/dev/null | grep -q '^default'; then
     if ipv6_ready; then
-      sh "$BASE/ipv6.sh" syncmac >> "$LOG" 2>&1
+      if ! sh "$BASE/ipv6.sh" syncmac >> "$LOG" 2>&1; then
+        echo "$(date '+%F %T') ipv6 syncmac failed" >> "$LOG"
+      fi
     else
-      sh "$BASE/ipv6.sh" enable >> "$LOG" 2>&1
+      if ! sh "$BASE/ipv6.sh" enable >> "$LOG" 2>&1; then
+        echo "$(date '+%F %T') ipv6 enable failed" >> "$LOG"
+      fi
     fi
   else
     sh "$BASE/ipv6.sh" stop >> "$LOG" 2>&1

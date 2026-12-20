@@ -14,3 +14,22 @@ internal fun intervalLabel(minutes: Int): String = when {
 internal fun formatTime(millis: Long): String =
     java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
         .format(java.util.Date(millis))
+
+/** 列表/详情展示时隐藏查询参数，避免订阅 token 在截图或分享时泄露。 */
+internal fun maskUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
+    val hasQuery = trimmed.contains('?')
+    val base = if (uri?.scheme != null && uri.host != null) {
+        buildString {
+            append(uri.scheme).append("://").append(uri.host)
+            uri.rawPath?.takeIf { it.isNotBlank() }?.let { append(it) }
+        }
+    } else {
+        trimmed.substringBefore('?')
+    }
+    val suffix = if (hasQuery) "?…" else ""
+    val limited = if (base.length > 40) base.take(40) + "…" else base
+    return limited + suffix
+}

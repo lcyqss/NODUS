@@ -10,6 +10,9 @@ class AppUpdateVersionTest {
         assertEquals(1, AppUpdateRepositoryImpl.compareVersion("2.62.0", "2.61.9"))
         assertEquals(-1, AppUpdateRepositoryImpl.compareVersion("2.61.9", "2.62.0"))
         assertEquals(1, AppUpdateRepositoryImpl.compareVersion("2.62", "2.61.9"))
-        assertEquals(0, AppUpdateRepositoryImpl.compareVersion("2.61.9-beta", "2.61.9"))
+        assertEquals(-1, AppUpdateRepositoryImpl.compareVersion("2.61.9-beta", "2.61.9"))
+        assertEquals(1, AppUpdateRepositoryImpl.compareVersion("2.61.9", "2.61.9-beta"))
+        assertEquals(-1, AppUpdateRepositoryImpl.compareVersion("2.61.9-beta.1", "2.61.9-beta.2"))
+        assertEquals(0, AppUpdateRepositoryImpl.compareVersion("2.61.9+build5", "2.61.9"))
     }
 }

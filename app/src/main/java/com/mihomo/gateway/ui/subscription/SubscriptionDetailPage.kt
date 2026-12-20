@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -26,10 +28,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.model.ProviderMeta
@@ -51,18 +55,20 @@ fun SubscriptionDetailPage(
     busy: Boolean,
     switching: Boolean,
     message: String?,
+    providerChecking: String?,
     onBack: () -> Unit,
     onSave: (String, String) -> Unit,
     onSaveAndUpdate: (String, String) -> Unit,
     onSetInterval: (Int) -> Unit,
     onDelete: () -> Unit,
+    onProviderHealthCheck: (String) -> Unit,
     loadProviders: suspend () -> List<ProviderMeta>
 ) {
-    var name by remember(profile.id) { mutableStateOf(profile.name) }
-    var url by remember(profile.id) { mutableStateOf(profile.url) }
+    var name by rememberSaveable(profile.id) { mutableStateOf(profile.name) }
+    var url by rememberSaveable(profile.id) { mutableStateOf(profile.url) }
     var intervalMenu by remember { mutableStateOf(false) }
-    var customInterval by remember { mutableStateOf(false) }
-    var customMinutes by remember { mutableStateOf(10) }
+    var customInterval by rememberSaveable { mutableStateOf(false) }
+    var customMinutes by rememberSaveable { mutableStateOf(10) }
     var confirmDelete by remember { mutableStateOf(false) }
     var providers by remember(profile.id) { mutableStateOf<List<ProviderMeta>>(emptyList()) }
     var providersLoaded by remember(profile.id) { mutableStateOf(false) }
@@ -90,6 +96,14 @@ fun SubscriptionDetailPage(
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(8.dp))
         }
+        if (profile.lastError.isNotBlank()) {
+            Text(
+                "上次更新失败：${profile.lastError}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+            Spacer(Modifier.height(8.dp))
+        }
 
         OutlinedTextField(
             value = name,
@@ -108,6 +122,7 @@ fun SubscriptionDetailPage(
             label = { Text("订阅链接") },
             singleLine = true,
             readOnly = busy,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -185,12 +200,30 @@ fun SubscriptionDetailPage(
                         title = provider.name,
                         subtitle = buildString {
                             append(provider.type)
+                            if (provider.nodeCount >= 0) append(" · ${provider.nodeCount} 节点")
                             if (provider.url.isNotBlank()) {
                                 append(" · ")
-                                append(provider.url.take(48))
+                                append(maskUrl(provider.url))
                             }
                         },
-                        showChevron = false
+                        showChevron = false,
+                        trailing = {
+                            if (active) {
+                                TextButton(
+                                    onClick = { onProviderHealthCheck(provider.name) },
+                                    enabled = !busy && providerChecking != provider.name
+                                ) {
+                                    if (providerChecking == provider.name) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Text("检测", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
                     )
                     if (index != providers.lastIndex) SettingsDivider()
                 }
@@ -199,14 +232,12 @@ fun SubscriptionDetailPage(
 
         Spacer(Modifier.height(8.dp))
         Text(
-            "Provider 健康检查仅适用于 proxy-providers 型订阅",
+            "Provider 健康检查仅在当前订阅且内核运行时生效",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Spacer(Modifier.height(16.dp))
-
-        Spacer(Modifier.height(18.dp))
 
         TextButton(
             onClick = { confirmDelete = true },

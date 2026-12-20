@@ -33,10 +33,13 @@ import com.mihomo.gateway.data.repo.ProfileRepository
 import com.mihomo.gateway.data.repo.ProfileRepositoryImpl
 import com.mihomo.gateway.data.repo.RuleRepository
 import com.mihomo.gateway.data.repo.RuleRepositoryImpl
+import com.mihomo.gateway.data.store.DeviceHistoryStore
+import com.mihomo.gateway.data.store.LogStore
 import com.mihomo.gateway.data.store.RuleSnapshotStore
 import com.mihomo.gateway.data.store.RuleStore
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.store.SettingsStoreImpl
+import com.mihomo.gateway.data.store.UpdateHistoryStore
 import com.mihomo.gateway.data.update.AppUpdateManager
 import com.mihomo.gateway.data.update.AppUpdateRepositoryImpl
 
@@ -75,6 +78,12 @@ object AppContainer {
     lateinit var profiles: ProfileRepository
         private set
     lateinit var settings: SettingsStore
+        private set
+    lateinit var deviceHistory: DeviceHistoryStore
+        private set
+    lateinit var logStore: LogStore
+        private set
+    lateinit var updateHistory: UpdateHistoryStore
         private set
     lateinit var core: CoreInstaller
         private set
@@ -119,6 +128,9 @@ object AppContainer {
         selectorEvaluator = SelectorEvaluator(api)
         gateway = GatewayControllerImpl(shell, api, configTransaction, base = BASE)
         settings = SettingsStoreImpl(app)
+        deviceHistory = DeviceHistoryStore(app)
+        logStore = LogStore(app)
+        updateHistory = UpdateHistoryStore(app)
         core = AssetInstaller(app, shell, base = BASE)
         health = GatewayHealthChecker(shell, api)
         neighbors = NeighborResolver(shell)
@@ -127,11 +139,11 @@ object AppContainer {
             store = RuleStore(app),
             snapshot = ruleSnapshot
         )
-        nodeCatalog = NodeCatalogRepositoryImpl(app, settings)
+        nodeCatalog = NodeCatalogRepositoryImpl(app, settings, api)
         nodeTags = NodeTagRepositoryImpl(settings)
         conditionTemplates = ConditionTemplateRepositoryImpl(settings)
         policyBackup = PolicyBackupService(settings)
-        appUpdates = AppUpdateManager(AppUpdateRepositoryImpl(app), settings)
+        appUpdates = AppUpdateManager(AppUpdateRepositoryImpl(app), settings, updateHistory)
         devicePolicies = DevicePolicyRepositoryImpl(
             context = app,
             settings = settings,

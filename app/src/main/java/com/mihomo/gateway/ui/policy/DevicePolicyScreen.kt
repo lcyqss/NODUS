@@ -38,6 +38,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,47 +87,81 @@ fun DevicePolicyScreen(
     val message by vm.message.collectAsState()
 
     var editing by remember { mutableStateOf<DevicePolicy?>(null) }
-    var showTags by remember { mutableStateOf(false) }
-    var showTemplates by remember { mutableStateOf(false) }
-    var showBackup by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
+    var showTags by rememberSaveable { mutableStateOf(false) }
+    var showTemplates by rememberSaveable { mutableStateOf(false) }
+    var showBackup by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vm.refresh() }
+    // 嵌套页面优先响应返回：设置 → 标签/模板 → 返回设置 → 返回列表
     BackHandler(enabled = showTags) { showTags = false }
-    BackHandler(enabled = showTemplates) { showTemplates = false }
-    BackHandler(enabled = showSettings) { showSettings = false }
+    BackHandler(enabled = !showTags && showTemplates) { showTemplates = false }
+    BackHandler(enabled = !showTags && !showTemplates && showSettings) { showSettings = false }
 
     if (showTags) {
-        NodeTagManagerScreen(onBack = { showTags = false }, vm = vm)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .dismissMessageOnAnyTouch { vm.clearMessage() }
+        ) {
+            NodeTagManagerScreen(onBack = { showTags = false }, vm = vm)
+            BottomMessage(
+                message = message,
+                onDismiss = vm::clearMessage,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
+            )
+        }
         return
     }
 
     if (showTemplates) {
-        ConditionTemplateScreen(onBack = { showTemplates = false }, vm = vm)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .dismissMessageOnAnyTouch { vm.clearMessage() }
+        ) {
+            ConditionTemplateScreen(onBack = { showTemplates = false }, vm = vm)
+            BottomMessage(
+                message = message,
+                onDismiss = vm::clearMessage,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
+            )
+        }
         return
     }
 
     editing?.let { draft ->
-        DevicePolicyEditorPage(
-            draft = draft,
-            devices = devices,
-            tags = tags,
-            templates = templates,
-            busy = busy,
-            matchCount = { expr -> vm.matchCount(expr) },
-            matchNodes = { expr -> vm.matchNodes(expr) },
-            onSaveTemplate = { name, expr -> vm.saveTemplate(name, expr) },
-            onDeleteTemplate = { vm.deleteTemplate(it) },
-            onBack = { editing = null },
-            onSave = {
-                editing = null
-                vm.save(it)
-            },
-            onDelete = {
-                editing = null
-                vm.delete(draft.id)
-            }
-        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .dismissMessageOnAnyTouch { vm.clearMessage() }
+        ) {
+            DevicePolicyEditorPage(
+                draft = draft,
+                devices = devices,
+                tags = tags,
+                templates = templates,
+                busy = busy,
+                matchCount = { expr -> vm.matchCount(expr) },
+                matchNodes = { expr -> vm.matchNodes(expr) },
+                onSaveTemplate = { name, expr -> vm.saveTemplate(name, expr) },
+                onDeleteTemplate = { vm.deleteTemplate(it) },
+                onBack = { editing = null },
+                onSave = {
+                    editing = null
+                    vm.save(it)
+                },
+                onDelete = {
+                    editing = null
+                    vm.delete(draft.id)
+                }
+            )
+            BottomMessage(
+                message = message,
+                onDismiss = vm::clearMessage,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
+            )
+        }
         return
     }
 
@@ -155,13 +190,23 @@ fun DevicePolicyScreen(
     val runtimeById = runtime.associateBy { it.policy.id }
     val headerActions: @Composable () -> Unit = {
         IconButton(onClick = { showSettings = true }) {
-            GwIcon(GwIcon.Settings, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            GwIcon(
+                GwIcon.Settings,
+                Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                contentDescription = "策略设置"
+            )
         }
         if (busy) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         } else {
             IconButton(onClick = { vm.reapply() }) {
-                GwIcon(GwIcon.Refresh, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                GwIcon(
+                    GwIcon.Refresh,
+                    Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = "重新应用策略"
+                )
             }
         }
         IconButton(
@@ -174,7 +219,12 @@ fun DevicePolicyScreen(
             },
             enabled = !busy
         ) {
-            GwIcon(GwIcon.Plus, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            GwIcon(
+                GwIcon.Plus,
+                Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.primary,
+                contentDescription = "新增设备策略"
+            )
         }
     }
 
@@ -324,7 +374,7 @@ private fun BackupDialog(vm: DevicePolicyViewModel, onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("备份与恢复") },
+        title = { Text("设备策略备份与恢复") },
         text = {
             Column(
                 Modifier.height(380.dp),

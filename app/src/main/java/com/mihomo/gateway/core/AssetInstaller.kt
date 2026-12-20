@@ -47,14 +47,15 @@ class AssetInstaller(
         val probe = shell.run(
             "cat $base/.app_version 2>/dev/null; echo '@@'; " +
                 "test -x $base/mihomo && echo ok 2>/dev/null; echo '@@'; " +
-                "cat $base/.geo_version 2>/dev/null",
+                "cat $base/.geo_version 2>/dev/null; echo '@@'; " +
+                "test -s $base/GeoIP.dat && test -s $base/GeoSite.dat && echo geo 2>/dev/null",
             10_000
         ).stdout
         val probeParts = probe.split("@@")
         val marker = probeParts.getOrNull(0)?.trim().orEmpty()
         val binaryOk = probeParts.getOrNull(1)?.trim() == "ok"
-        val geoMarker = probeParts.getOrNull(2)?.trim().orEmpty()
-        if (!force && marker == assetKey && geoMarker == version && binaryOk) {
+        val geoOk = probeParts.getOrNull(3)?.trim() == "geo"
+        if (!force && marker == assetKey && geoOk && binaryOk) {
             return Result.success("核心已是 $version")
         }
 
@@ -125,18 +126,29 @@ class AssetInstaller(
             [ -f $base/gateway.conf ] || cp -f $c/gateway.conf $base/gateway.conf
             [ -s $c/GeoIP.dat ] || { echo "bad geoip"; exit 1; }
             [ -s $c/GeoSite.dat ] || { echo "bad geosite"; exit 1; }
-            [ -f $base/GeoIP.dat ] && cp -f $base/GeoIP.dat $base/GeoIP.dat.bak
-            [ -f $base/GeoSite.dat ] && cp -f $base/GeoSite.dat $base/GeoSite.dat.bak
-            cp -f $c/GeoIP.dat $base/GeoIP.dat.new && mv -f $base/GeoIP.dat.new $base/GeoIP.dat
-            cp -f $c/GeoSite.dat $base/GeoSite.dat.new && mv -f $base/GeoSite.dat.new $base/GeoSite.dat
-            chmod 644 $base/GeoIP.dat $base/GeoSite.dat
+            KEEP_GEO=0
+            if [ "$forceCore" != "1" ] && [ -s $base/GeoIP.dat ] && [ -s $base/GeoSite.dat ]; then
+              KEEP_GEO=1
+            fi
+            if [ "${'$'}KEEP_GEO" = "0" ]; then
+              [ -f $base/GeoIP.dat ] && cp -f $base/GeoIP.dat $base/GeoIP.dat.bak
+              [ -f $base/GeoSite.dat ] && cp -f $base/GeoSite.dat $base/GeoSite.dat.bak
+              cp -f $c/GeoIP.dat $base/GeoIP.dat.new && mv -f $base/GeoIP.dat.new $base/GeoIP.dat
+              cp -f $c/GeoSite.dat $base/GeoSite.dat.new && mv -f $base/GeoSite.dat.new $base/GeoSite.dat
+              chmod 644 $base/GeoIP.dat $base/GeoSite.dat
+              echo "$version" > $base/.geo_version
+            else
+              case "$(cat $base/.geo_version 2>/dev/null)" in
+                manual*) ;;
+                *) echo "$version" > $base/.geo_version ;;
+              esac
+            fi
             if [ "${'$'}SKIP_CORE" = "1" ]; then
               $base/mihomo -v 2>/dev/null | head -n1 | cut -d' ' -f3 > $base/.core_version
             else
               echo "${'$'}NEW_VER" > $base/.core_version
             fi
             echo "$assetKey" > $base/.app_version
-            echo "$version" > $base/.geo_version
             echo installed
         """.trimIndent()
 

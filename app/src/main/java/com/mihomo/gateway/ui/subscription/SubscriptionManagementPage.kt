@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,11 +34,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.model.SubscriptionProfile
@@ -58,13 +61,16 @@ fun SubscriptionManagementPage(
     val subs by vm.subscriptions.collectAsState()
     val busy by vm.busy.collectAsState()
     val switchingId by vm.switchingId.collectAsState()
+    val providerChecking by vm.providerChecking.collectAsState()
     val message by vm.message.collectAsState()
 
-    var showAdd by remember { mutableStateOf(false) }
-    var addName by remember { mutableStateOf("") }
-    var addUrl by remember { mutableStateOf("") }
-    var detail by remember { mutableStateOf<SubscriptionProfile?>(null) }
-    var pendingDelete by remember { mutableStateOf<SubscriptionProfile?>(null) }
+    var showAdd by rememberSaveable { mutableStateOf(false) }
+    var addName by rememberSaveable { mutableStateOf("") }
+    var addUrl by rememberSaveable { mutableStateOf("") }
+    var detailId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editing = detailId?.let { id -> subs.firstOrNull { it.id == id } }
+    val pendingDelete = pendingDeleteId?.let { id -> subs.firstOrNull { it.id == id } }
 
     LaunchedEffect(message) {
         if (message != null) {
@@ -73,25 +79,26 @@ fun SubscriptionManagementPage(
         }
     }
 
-    BackHandler(enabled = detail != null) { detail = null }
+    BackHandler(enabled = editing != null) { detailId = null }
 
-    val editing = detail
     if (editing != null) {
-        val current = subs.firstOrNull { it.id == editing.id } ?: editing
+        val current = editing
         SubscriptionDetailPage(
             profile = current,
             active = current.id == settings.activeSubId,
             busy = busy,
             switching = switchingId == current.id,
             message = message,
-            onBack = { detail = null },
+            providerChecking = providerChecking,
+            onBack = { detailId = null },
             onSave = { name, url -> vm.save(current, name, url) },
             onSaveAndUpdate = { name, url -> vm.saveAndUpdate(current, name, url) },
             onSetInterval = { hours -> vm.setInterval(current, hours) },
             onDelete = {
                 vm.delete(current)
-                detail = null
+                detailId = null
             },
+            onProviderHealthCheck = vm::healthCheckProvider,
             loadProviders = { vm.providers(current) }
         )
         return
@@ -112,7 +119,8 @@ fun SubscriptionManagementPage(
                     GwIcon.Refresh,
                     Modifier.size(20.dp),
                     tint = if (busy) MaterialTheme.colorScheme.outline
-                    else MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = "更新全部订阅"
                 )
             }
             IconButton(onClick = {
@@ -124,7 +132,8 @@ fun SubscriptionManagementPage(
                     GwIcon.Plus,
                     Modifier.size(22.dp),
                     tint = if (busy) MaterialTheme.colorScheme.outline
-                    else MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.primary,
+                    contentDescription = "添加订阅"
                 )
             }
         }
@@ -160,8 +169,8 @@ fun SubscriptionManagementPage(
                     switching = switchingId == item.id,
                     onSelect = { vm.switchTo(item) },
                     onUpdate = { vm.update(item) },
-                    onEdit = { detail = item },
-                    onDelete = { pendingDelete = item }
+                    onEdit = { detailId = item.id },
+                    onDelete = { pendingDeleteId = item.id }
                 )
                 if (index != subs.lastIndex) Spacer(Modifier.height(8.dp))
             }
@@ -172,7 +181,7 @@ fun SubscriptionManagementPage(
 
     pendingDelete?.let { target ->
         AlertDialog(
-            onDismissRequest = { pendingDelete = null },
+            onDismissRequest = { pendingDeleteId = null },
             title = { Text("删除订阅？") },
             text = {
                 Text(
@@ -185,12 +194,12 @@ fun SubscriptionManagementPage(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    pendingDelete = null
+                    pendingDeleteId = null
                     vm.delete(target)
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+                TextButton(onClick = { pendingDeleteId = null }) { Text("取消") }
             }
         )
     }
@@ -215,7 +224,8 @@ fun SubscriptionManagementPage(
                         value = addUrl,
                         onValueChange = { addUrl = it },
                         label = { Text("订阅链接") },
-                        singleLine = true
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
                     )
                 }
             },
@@ -294,12 +304,21 @@ private fun SubscriptionCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                item.url,
+                maskUrl(item.url),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (item.lastError.isNotBlank()) {
+                Text(
+                    "上次更新失败：${item.lastError}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         if (switching) {
             CircularProgressIndicator(
@@ -313,7 +332,8 @@ private fun SubscriptionCard(
                     GwIcon(
                         GwIcon.More,
                         Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        contentDescription = "更多操作"
                     )
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

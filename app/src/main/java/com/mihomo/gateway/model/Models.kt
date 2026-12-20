@@ -80,7 +80,8 @@ data class GatewayConf(
     val ipv6Gateway: Boolean = false,
     val directPrivateLan: Boolean = false,
     val udpProxy: Boolean = false,
-    val udpProxyAll: Boolean = false
+    val udpProxyAll: Boolean = false,
+    val iface: String = ""
 )
 
 data class GatewayState(
@@ -96,6 +97,8 @@ data class GatewayState(
 data class AppSettings(
     val subscriptionUrl: String = "",
     val ipMode: IpMode = IpMode.AUTO,
+    /** 内核运行模式 rule/global/direct；持久化以支持内核未运行时恢复与备份。 */
+    val runtimeMode: String = "rule",
     val blockIpv6: Boolean = true,
     val ipv6Gateway: Boolean = false,
     val directPrivateLan: Boolean = false,
@@ -139,7 +142,8 @@ data class SubscriptionProfile(
     val url: String,
     val lastUpdateAt: Long = 0L,
     val nodeCount: Int = 0,
-    val autoUpdateMinutes: Int = 0
+    val autoUpdateMinutes: Int = 0,
+    val lastError: String = ""
 )
 
 /** 解析订阅 YAML 得到的 provider 元数据（只读，不持久化）。 */
@@ -151,6 +155,15 @@ data class ProviderMeta(
 )
 
 object SubscriptionCodec {
+    private val SAFE_ID = Regex("^[A-Za-z0-9._-]{1,80}$")
+
+    /** 订阅 id 会用作缓存文件名，危险字符一律映射为稳定 UUID，避免路径穿越/命令注入。 */
+    fun cacheId(id: String): String {
+        val clean = id.trim()
+        if (SAFE_ID.matches(clean) && clean != "." && clean != "..") return clean
+        return java.util.UUID.nameUUIDFromBytes(clean.toByteArray(Charsets.UTF_8)).toString()
+    }
+
     fun decode(raw: String): List<SubscriptionProfile> {
         if (raw.isBlank()) return emptyList()
         return runCatching {
@@ -160,7 +173,7 @@ object SubscriptionCodec {
                 val url = obj.optString("url")
                 if (url.isBlank()) return@mapNotNull null
                 SubscriptionProfile(
-                    id = obj.optString("id").ifBlank { url },
+                    id = obj.optString("id").ifBlank { cacheId(url) },
                     name = obj.optString("name").ifBlank { "订阅" },
                     url = url,
                     lastUpdateAt = obj.optLong("lastUpdateAt", 0L),
@@ -169,7 +182,8 @@ object SubscriptionCodec {
                         obj.optInt("autoUpdateMinutes", 0)
                     } else {
                         obj.optInt("autoUpdateHours", 0) * 60
-                    }
+                    },
+                    lastError = obj.optString("lastError")
                 )
             }
         }.getOrDefault(emptyList())
@@ -187,6 +201,7 @@ object SubscriptionCodec {
                     .put("nodeCount", item.nodeCount)
                     .put("autoUpdateMinutes", item.autoUpdateMinutes)
                     .put("autoUpdateHours", (item.autoUpdateMinutes + 59) / 60)
+                    .put("lastError", item.lastError)
             )
         }
         return array.toString()

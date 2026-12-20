@@ -39,4 +39,24 @@ class DevicePolicyCompilerTest {
         assertEquals(listOf("DOMAIN-SUFFIX,a.com,__dev_p1", "MATCH,__dev_p1"), c.subRules[0].second)
         assertTrue(c.listeners[0].contains("rule: 'devrule_p1'"))
     }
+
+    @Test
+    fun `rule mode rewrites logical rule targets only`() {
+        val c = DevicePolicyCompiler.compile(
+            listOf(plan(DeviceRoutingMode.RULE)),
+            listOf(
+                "AND,((DOMAIN,a.com),(NETWORK,TCP)),OLD",
+                "NOT,((DOMAIN,b.com)),DIRECT",
+                "OR,((DOMAIN,c.com),(IP-CIDR,1.1.1.1/32,no-resolve)),OLD,no-resolve"
+            )
+        )
+        assertEquals(
+            listOf(
+                "AND,((DOMAIN,a.com),(NETWORK,TCP)),__dev_p1",
+                "NOT,((DOMAIN,b.com)),DIRECT",
+                "OR,((DOMAIN,c.com),(IP-CIDR,1.1.1.1/32,no-resolve)),__dev_p1,no-resolve"
+            ),
+            c.subRules[0].second
+        )
+    }
 }

@@ -280,6 +280,7 @@ fun ConditionSection(
                                 }
                                 TextButton(onClick = {
                                     root = CondCodec.toRoot(template.expr)
+                                    text = TagExprParser.toText(template.expr, tags)
                                     expanded = false
                                     showTemplates = false
                                 }) { Text("套用", style = MaterialTheme.typography.labelSmall) }

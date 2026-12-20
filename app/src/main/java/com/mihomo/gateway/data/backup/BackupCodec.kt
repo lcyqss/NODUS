@@ -68,7 +68,7 @@ object BackupCodec {
     fun encode(
         current: AppSettings,
         rules: List<CustomRule>,
-        runtimeMode: String = "rule"
+        runtimeMode: String = current.runtimeMode
     ): String {
         val ruleArray = JSONArray()
         rules.forEach { rule ->

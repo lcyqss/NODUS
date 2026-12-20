@@ -1,6 +1,9 @@
 package com.mihomo.gateway.ui.diagnostics
 
 import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,6 +45,21 @@ fun DiagnosticsScreen(
     val dnsBusy by vm.dnsBusy.collectAsState()
     var dnsInput by remember { mutableStateOf("www.gstatic.com") }
     val context = LocalContext.current
+    val saveReportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(vm.buildDiagnosticPackage())
+                } ?: error("无法写入文件")
+            }.onSuccess {
+                Toast.makeText(context, "诊断包已导出（含日志）", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, "保存失败: ${it.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     LaunchedEffect(Unit) { vm.refresh() }
 
@@ -219,15 +237,29 @@ fun DiagnosticsScreen(
             }
         }
 
-        OutlinedButton(
-            onClick = {
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, vm.buildReport())
-                }
-                context.startActivity(Intent.createChooser(send, "分享诊断信息"))
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("分享诊断信息") }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val date = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.getDefault())
+                        .format(java.util.Date())
+                    runCatching { saveReportLauncher.launch("NODUS-diagnostics-$date.zip") }
+                        .onFailure { Toast.makeText(context, "保存失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("导出诊断包") }
+            OutlinedButton(
+                onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, vm.buildReport())
+                    }
+                    context.startActivity(Intent.createChooser(send, "分享诊断信息"))
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("分享诊断信息") }
+        }
     }
 }

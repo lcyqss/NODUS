@@ -1,7 +1,10 @@
 package com.mihomo.gateway.ui.connections
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +26,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,13 +45,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.ConnectionInfo
 import com.mihomo.gateway.ui.components.EmptyState
+import com.mihomo.gateway.ui.theme.successColor
 import com.mihomo.gateway.ui.icons.GwIcon
 import com.mihomo.gateway.ui.components.SearchBar
 import com.mihomo.gateway.ui.components.SegmentedControl
@@ -66,31 +76,54 @@ private data class TopoRow(
 @Composable
 fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
     val state by vm.state.collectAsState()
-    var expandedId by remember { mutableStateOf<String?>(null) }
-    var query by remember { mutableStateOf("") }
+    var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var paused by remember { mutableStateOf(false) }
     var frozen by remember { mutableStateOf<List<ConnectionInfo>>(emptyList()) }
-    var deviceFilter by remember { mutableStateOf<String?>(null) }
+    var deviceFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var activityFilter by rememberSaveable { mutableIntStateOf(0) }
     var showCleanDialog by remember { mutableStateOf(false) }
     var showAutoDialog by remember { mutableStateOf(false) }
     var showCloseAllDialog by remember { mutableStateOf(false) }
     val autoCleanConfig by vm.autoCleanConfig.collectAsState()
+    val message by vm.message.collectAsState()
+    var aliasTarget by remember { mutableStateOf<DeviceSeen?>(null) }
 
     val neighborMap by vm.neighborMap.collectAsState()
     val deviceHistory by vm.deviceHistory.collectAsState()
+
+    LaunchedEffect(message) {
+        if (message != null) {
+            kotlinx.coroutines.delay(4000)
+            vm.clearMessage()
+        }
+    }
     val macOf: (String) -> String = { ip -> neighborMap[ip]?.mac ?: "-" }
     val labelOf: (String) -> String = { ip ->
         deviceHistory[ip]?.label ?: neighborMap[ip]?.hostname?.takeIf { it.isNotBlank() } ?: ip
     }
 
-    DisposableEffect(Unit) {
-        vm.startPolling()
-        onDispose { vm.stopPolling() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var screenVisible by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> screenVisible = true
+                Lifecycle.Event.ON_STOP -> screenVisible = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            vm.stopPolling()
+        }
     }
-    LaunchedEffect(paused) {
-        if (paused) {
+    LaunchedEffect(paused, screenVisible) {
+        if (!screenVisible) {
+            vm.stopPolling()
+        } else if (paused) {
             frozen = state.connections
             vm.stopPolling()
         } else {
@@ -125,8 +158,7 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
             Column(Modifier.weight(1f)) {
                 Text(
                     "${data.size} 条连接",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.titleMedium,
                     maxLines = 1
                 )
                 Text(
@@ -137,12 +169,9 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            HeaderIcon(GwIcon.Logs, selected = mode == 0) { mode = 0 }
-            HeaderIcon(GwIcon.Tree, selected = mode == 1) { mode = 1 }
-            HeaderIcon(GwIcon.Chart, selected = mode == 2) { mode = 2 }
-            Spacer(Modifier.width(6.dp))
             HeaderIcon(
                 if (paused) GwIcon.Play else GwIcon.Pause,
+                label = if (paused) "继续刷新" else "暂停刷新",
                 selected = paused
             ) {
                 paused = !paused
@@ -150,10 +179,18 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
             }
             HeaderIcon(
                 GwIcon.Close,
+                label = "关闭全部连接",
                 tint = MaterialTheme.colorScheme.error
             ) { showCloseAllDialog = true }
         }
 
+        Spacer(Modifier.height(8.dp))
+        SegmentedControl(
+            options = listOf("列表", "拓扑表", "拓扑图"),
+            selectedIndex = mode,
+            onSelect = { mode = it },
+            modifier = Modifier.fillMaxWidth()
+        )
         Spacer(Modifier.height(8.dp))
 
         Row(
@@ -172,15 +209,23 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
             }
             TextButton(
                 onClick = { showCleanDialog = true },
-                enabled = idleCount > 0
+                enabled = vm.cleanCandidates(deviceFilter).isNotEmpty()
             ) { Text("清理空闲", maxLines = 1) }
             TextButton(onClick = { showAutoDialog = true }) {
                 Text(if (autoCleanConfig.first) "自动·开" else "自动", maxLines = 1)
             }
         }
+        message?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
 
         if (showCleanDialog) {
-            val count = vm.cleanCandidates().size
+            val count = vm.cleanCandidates(deviceFilter).size
             AlertDialog(
                 onDismissRequest = { showCleanDialog = false },
                 title = { Text("清理空闲连接") },
@@ -188,7 +233,7 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                 confirmButton = {
                     TextButton(onClick = {
                         showCleanDialog = false
-                        vm.cleanIdle()
+                        vm.cleanIdle(deviceFilter)
                     }) { Text("清理") }
                 },
                 dismissButton = {
@@ -270,9 +315,53 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                 devices = deviceHistory.values.sortedByDescending { it.lastSeen },
                 online = data.map { it.sourceIP }.toSet(),
                 selected = deviceFilter,
-                onSelect = { ip -> deviceFilter = if (ip == null || deviceFilter == ip) null else ip }
+                onSelect = { ip -> deviceFilter = if (ip == null || deviceFilter == ip) null else ip },
+                onRename = { device -> aliasTarget = device }
             )
             Spacer(Modifier.height(6.dp))
+        }
+
+        aliasTarget?.let { device ->
+            var aliasInput by remember(device.ip, device.mac) { mutableStateOf(vm.aliasOf(device)) }
+            AlertDialog(
+                onDismissRequest = { aliasTarget = null },
+                title = { Text("设备别名") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            buildString {
+                                append(device.ip)
+                                if (device.mac.isNotBlank()) append(" · ").append(device.mac)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = aliasInput,
+                            onValueChange = { aliasInput = it },
+                            label = { Text("别名") },
+                            placeholder = { Text("例如 客厅电视") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        TextButton(
+                            onClick = {
+                                vm.setAlias(device, "")
+                                aliasTarget = null
+                            }
+                        ) { Text("清除别名") }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        vm.setAlias(device, aliasInput)
+                        aliasTarget = null
+                    }) { Text("保存") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { aliasTarget = null }) { Text("取消") }
+                }
+            )
         }
 
         state.error?.let {
@@ -298,7 +387,9 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                 expandedId = expandedId,
                 onToggle = { id -> expandedId = if (expandedId == id) null else id },
                 onClose = { id -> vm.close(id) },
-                macOf = macOf
+                macOf = macOf,
+                onQuickRule = { host, action -> vm.addQuickRule(host, action) },
+                onOpenDevicePolicy = { AppContainer.navigator.openRulesSection(0) }
             )
 
             1 -> {
@@ -317,7 +408,9 @@ private fun ConnectionList(
     expandedId: String?,
     onToggle: (String) -> Unit,
     onClose: (String) -> Unit,
-    macOf: (String) -> String
+    macOf: (String) -> String,
+    onQuickRule: (String, QuickRuleAction) -> Unit,
+    onOpenDevicePolicy: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -329,7 +422,9 @@ private fun ConnectionList(
                 expanded = expandedId == conn.id,
                 onToggle = { onToggle(conn.id) },
                 onClose = { onClose(conn.id) },
-                mac = macOf(conn.sourceIP)
+                mac = macOf(conn.sourceIP),
+                onQuickRule = onQuickRule,
+                onOpenDevicePolicy = onOpenDevicePolicy
             )
         }
     }
@@ -343,7 +438,7 @@ private fun TopologyTable(
 ) {
     val devices = all.map { it.sourceIP }.distinct().size
     val totalTraffic = rows.sumOf { it.traffic }
-    var sort by remember { mutableIntStateOf(0) }
+    var sort by rememberSaveable { mutableIntStateOf(0) }
     val sortedRows = remember(rows, sort) {
         when (sort) {
             0 -> rows.sortedByDescending { it.traffic }
@@ -418,13 +513,16 @@ private fun TopologyTable(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         items(sortedRows, key = { "${it.clientIp}|${it.clientPort}|${it.group}|${it.proxy}|${it.rule}" }) { row ->
+            val shape = RoundedCornerShape(16.dp)
             Column(
                 Modifier
                     .fillMaxWidth()
                     .alpha(if (row.count > 0 && row.idleCount >= row.count) 0.42f else 1f)
-                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .clip(shape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -472,15 +570,25 @@ private fun ConnectionRow(
     expanded: Boolean,
     onToggle: () -> Unit,
     onClose: () -> Unit,
-    mac: String
+    mac: String,
+    onQuickRule: (String, QuickRuleAction) -> Unit,
+    onOpenDevicePolicy: () -> Unit
 ) {
+    val shape = RoundedCornerShape(16.dp)
     Column(
         Modifier
             .fillMaxWidth()
             .alpha(if (conn.inactive) 0.42f else 1f)
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(
+                1.dp,
+                if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                shape
+            )
             .clickable(onClick = onToggle)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -510,13 +618,18 @@ private fun ConnectionRow(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Text(
-                "✕",
-                modifier = Modifier
-                    .clickable(onClick = onClose)
-                    .padding(8.dp),
-                color = MaterialTheme.colorScheme.error
-            )
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClickLabel = "关闭连接", onClick = onClose),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "✕",
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
         }
 
         if (expanded) {
@@ -531,28 +644,73 @@ private fun ConnectionRow(
             })
             KeyValue("链路", conn.chains.joinToString(" → ").ifBlank { "-" })
             KeyValue("已持续", formatDuration(System.currentTimeMillis() - conn.start))
+            if (conn.host.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "快捷规则",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    QuickRuleChip("直连") { onQuickRule(conn.host, QuickRuleAction.DIRECT) }
+                    QuickRuleChip("走代理") { onQuickRule(conn.host, QuickRuleAction.PROXY) }
+                    QuickRuleChip("拦截") { onQuickRule(conn.host, QuickRuleAction.REJECT) }
+                    QuickRuleChip("设备策略") { onOpenDevicePolicy() }
+                }
+            }
         }
     }
 }
 
 @Composable
+private fun QuickRuleChip(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+            .clickable(onClickLabel = "添加$text 规则", onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
 private fun KeyValue(label: String, value: String) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    Row(Modifier.fillMaxWidth()) {
         Text(
             label,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Text(value, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            textAlign = TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecentDevices(
     devices: List<DeviceSeen>,
     online: Set<String>,
     selected: String?,
-    onSelect: (String?) -> Unit
+    onSelect: (String?) -> Unit,
+    onRename: (DeviceSeen) -> Unit
 ) {
     androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         item {
@@ -572,15 +730,21 @@ private fun RecentDevices(
         items(devices, key = { it.ip }) { device ->
             val isOnline = online.contains(device.ip)
             val active = selected == device.ip
+            val onlineColor = successColor()
             Row(
                 Modifier
-                    .clickable { onSelect(device.ip) }
+                    .combinedClickable(
+                        onClickLabel = "筛选设备 ${device.label}",
+                        onLongClickLabel = "重命名设备",
+                        onClick = { onSelect(device.ip) },
+                        onLongClick = { onRename(device) }
+                    )
                     .background(
                         if (active) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surface,
                         RoundedCornerShape(50)
                     )
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -588,12 +752,17 @@ private fun RecentDevices(
                         .height(6.dp)
                         .width(6.dp)
                         .background(
-                            if (isOnline) Color(0xFF16A34A) else MaterialTheme.colorScheme.outline,
+                            if (isOnline) onlineColor else MaterialTheme.colorScheme.outline,
                             androidx.compose.foundation.shape.CircleShape
                         )
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(device.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                Text(
+                    if (device.traffic > 0) "${device.label} · ${formatBytes(device.traffic)}"
+                    else device.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1
+                )
             }
         }
     }
@@ -641,15 +810,23 @@ private fun aggregate(connections: List<ConnectionInfo>): List<TopoRow> {
 
 @Composable
 private fun ActivityChip(text: String, selected: Boolean, onClick: () -> Unit) {
-    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+    val shape = RoundedCornerShape(50)
+    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
     val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
     Text(
         text,
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(shape)
             .background(bg)
+            .then(
+                if (!selected) {
+                    Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), shape)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         style = MaterialTheme.typography.labelSmall,
         color = fg
     )
@@ -687,25 +864,27 @@ private fun formatDuration(ms: Long): String {
 @Composable
 private fun HeaderIcon(
     icon: GwIcon,
+    label: String,
     selected: Boolean = false,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit
 ) {
     Box(
         Modifier
-            .size(36.dp)
+            .size(40.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(
                 if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                 else Color.Transparent
             )
-            .clickable(onClick = onClick),
+            .clickable(onClickLabel = label, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         GwIcon(
             icon,
             Modifier.size(20.dp),
-            tint = if (selected) MaterialTheme.colorScheme.primary else tint
+            tint = if (selected) MaterialTheme.colorScheme.primary else tint,
+            contentDescription = label
         )
     }
 }

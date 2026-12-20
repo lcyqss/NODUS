@@ -2,6 +2,8 @@ package com.mihomo.gateway.data.update
 
 import com.mihomo.gateway.BuildConfig
 import com.mihomo.gateway.data.store.SettingsStore
+import com.mihomo.gateway.data.store.UpdateHistoryRecord
+import com.mihomo.gateway.data.store.UpdateHistoryStore
 import com.mihomo.gateway.model.AppUpdateInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,7 +15,8 @@ import java.io.File
 
 class AppUpdateManager(
     private val repository: AppUpdateRepository,
-    private val settings: SettingsStore
+    private val settings: SettingsStore,
+    private val history: UpdateHistoryStore
 ) {
     private val _available = MutableStateFlow<AppUpdateInfo?>(null)
     val available: StateFlow<AppUpdateInfo?> = _available.asStateFlow()
@@ -38,7 +41,17 @@ class AppUpdateManager(
         _checking.value = false
         if (result.isSuccess) {
             runCatching { settings.update { it.copy(appUpdateLastCheckAt = now) } }
-            _available.value = result.getOrNull()
+            val info = result.getOrNull()
+            _available.value = info
+            history.add(
+                UpdateHistoryRecord(
+                    time = now,
+                    category = "应用",
+                    success = true,
+                    title = "检查应用更新",
+                    detail = if (info != null) "发现新版本 v${info.version}" else "当前已是最新版本"
+                )
+            )
         } else {
             // 失败后 1 小时再试，不把失败当成已完成的每日检查。
             runCatching {
@@ -46,7 +59,17 @@ class AppUpdateManager(
                     it.copy(appUpdateLastCheckAt = now - CHECK_INTERVAL_MS + RETRY_AFTER_FAILURE_MS)
                 }
             }
-            _error.value = result.exceptionOrNull()?.message ?: "检查更新失败"
+            val message = result.exceptionOrNull()?.message ?: "检查更新失败"
+            _error.value = message
+            history.add(
+                UpdateHistoryRecord(
+                    time = now,
+                    category = "应用",
+                    success = false,
+                    title = "检查应用更新",
+                    detail = message.take(200)
+                )
+            )
         }
         result
     }

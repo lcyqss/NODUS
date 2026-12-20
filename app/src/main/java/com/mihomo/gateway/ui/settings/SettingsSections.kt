@@ -23,10 +23,12 @@ import com.mihomo.gateway.ui.components.SettingsSwitchRow
 internal fun GatewaySection(
     settings: AppSettings,
     runtimeMode: String,
+    gatewayIface: String,
     ipv6RaBlocked: Boolean,
     enabled: Boolean,
     onIpMode: () -> Unit,
     onRuntimeMode: () -> Unit,
+    onGatewayIface: () -> Unit,
     onBlockIpv6: (Boolean) -> Unit,
     onIpv6Gateway: (Boolean) -> Unit,
     onDirectPrivateLan: (Boolean) -> Unit,
@@ -48,6 +50,14 @@ internal fun GatewaySection(
             value = runtimeLabel(runtimeMode),
             enabled = enabled,
             onClick = onRuntimeMode
+        )
+        SettingsDivider()
+        SettingsRow(
+            title = "网关接口",
+            subtitle = if (gatewayIface.isBlank()) "自动匹配热点 / LAN 网卡" else "仅对该接口下发透明代理规则",
+            value = gatewayIface.ifBlank { "自动" },
+            enabled = enabled,
+            onClick = onGatewayIface
         )
         SettingsDivider()
         SettingsSwitchRow(
@@ -121,7 +131,6 @@ internal fun ComponentsSection(
     geoLastResult: String,
     geoLastVersion: String,
     busy: Boolean,
-    statusMessage: String?,
     onRollback: () -> Unit,
     onCheckCore: () -> Unit,
     onInstallCore: () -> Unit,
@@ -129,19 +138,11 @@ internal fun ComponentsSection(
     onGeoAutoUpdate: (Boolean) -> Unit,
     onGeoInterval: () -> Unit,
     onGeoUpdate: () -> Unit,
+    onUpdateHistory: () -> Unit,
     onCleanup: () -> Unit
 ) {
     SettingsGroup("运行组件") {
         SettingsSubheader("内核")
-        statusMessage?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-            )
-            SettingsDivider()
-        }
         SettingsRow(
             title = "内核版本",
             value = coreVersion.ifBlank { "未知" },
@@ -220,6 +221,12 @@ internal fun ComponentsSection(
         SettingsDivider()
         SettingsSubheader("维护")
         SettingsRow(
+            title = "更新记录",
+            subtitle = "Geo / 内核 / 应用更新与检查历史",
+            onClick = onUpdateHistory
+        )
+        SettingsDivider()
+        SettingsRow(
             title = "清理运行数据（卸载前）",
             subtitle = "停止网关、清除规则、删除 ${AppConfig.BASE_DIR}",
             onClick = onCleanup
@@ -227,15 +234,22 @@ internal fun ComponentsSection(
     }
 }
 
-/** 设置页「应用」分区：自启、备份与恢复。 */
+/** 设置页「应用与权限」分区：自启、备份与恢复、系统权限与帮助。 */
 @Composable
 internal fun AppSection(
     autoStart: Boolean,
+    notificationsGranted: Boolean,
+    batteryIgnored: Boolean,
     onAutoStart: (Boolean) -> Unit,
     onBackup: () -> Unit,
-    onRestore: () -> Unit
+    onRestore: () -> Unit,
+    onExportFile: () -> Unit,
+    onImportFile: () -> Unit,
+    onNotifications: () -> Unit,
+    onBattery: () -> Unit,
+    onHelp: () -> Unit
 ) {
-    SettingsGroup("应用") {
+    SettingsGroup("应用与权限") {
         SettingsSwitchRow(
             title = "开机自启",
             subtitle = "重启后自动启动网关",
@@ -244,15 +258,47 @@ internal fun AppSection(
         )
         SettingsDivider()
         SettingsRow(
+            title = "通知权限",
+            subtitle = if (notificationsGranted) "常驻通知与启停按钮可用" else "开启后才能看到启停按钮与状态通知",
+            value = if (notificationsGranted) "已开启" else "未授权",
+            onClick = onNotifications
+        )
+        SettingsDivider()
+        SettingsRow(
+            title = "电池优化白名单",
+            subtitle = if (batteryIgnored) "系统不会限制后台网关服务" else "避免锁屏或清理后台时网关被停止",
+            value = if (batteryIgnored) "已加入" else "未设置",
+            onClick = onBattery
+        )
+        SettingsDivider()
+        SettingsRow(
+            title = "使用帮助",
+            subtitle = "热点 / 旁路由 / 权限与排障说明",
+            onClick = onHelp
+        )
+        SettingsDivider()
+        SettingsRow(
             title = "备份配置",
-            subtitle = "导出规则与设置（分享文本）",
+            subtitle = "规则、设置、本地策略与订阅元数据（文本分享）",
             onClick = onBackup
         )
         SettingsDivider()
         SettingsRow(
+            title = "导出备份文件",
+            subtitle = "保存配置 JSON 到文件（不含内核与 Geo 数据）",
+            onClick = onExportFile
+        )
+        SettingsDivider()
+        SettingsRow(
             title = "恢复配置",
-            subtitle = "粘贴备份内容并导入",
+            subtitle = "粘贴备份 JSON 并导入",
             onClick = onRestore
+        )
+        SettingsDivider()
+        SettingsRow(
+            title = "从文件恢复",
+            subtitle = "选择备份 JSON 文件并导入",
+            onClick = onImportFile
         )
     }
 }

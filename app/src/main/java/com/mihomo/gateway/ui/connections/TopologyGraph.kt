@@ -1,16 +1,21 @@
 package com.mihomo.gateway.ui.connections
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -76,7 +82,8 @@ fun TopologyGraph(
         return
     }
 
-    var collapsed by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 默认折叠到策略组层级；点击节点逐层展开，避免上百条连接时整棵树挤成不可读的小字。
+    var collapsed by remember { mutableStateOf<Set<String>?>(null) }
     var expandedClients by remember { mutableStateOf<Set<String>>(emptySet()) }
     var scale by remember { mutableFloatStateOf(0.9f) }
     var offset by remember { mutableStateOf(Offset(0f, 0f)) }
@@ -84,8 +91,12 @@ fun TopologyGraph(
     var requestFit by remember { mutableStateOf(false) }
 
     val density = LocalDensity.current
-    val tree = remember(connections, collapsed, expandedClients) {
-        buildGraph(connections, collapsed, expandedClients, labelOf)
+    val defaultCollapsed = remember(connections) {
+        connections.map { "g:${it.chains.getOrNull(1) ?: "DIRECT"}" }.toSet()
+    }
+    val activeCollapsed = collapsed ?: defaultCollapsed
+    val tree = remember(connections, activeCollapsed, expandedClients) {
+        buildGraph(connections, activeCollapsed, expandedClients, labelOf)
     }
     val nodes = remember(tree, density) { flatten(tree, density) }
 
@@ -93,6 +104,7 @@ fun TopologyGraph(
     val surface = MaterialTheme.colorScheme.surface
     val onSurface = MaterialTheme.colorScheme.onSurface
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val palette = if (isSystemInDarkTheme()) DarkNodePalette else LightNodePalette
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         fun fit(): Pair<Float, Offset> {
@@ -165,12 +177,13 @@ fun TopologyGraph(
                                     expandedClients + hit.id
                                 }
                             } else {
-                                collapsed = if (collapsed.contains(hit.id)) {
-                                    collapsed - hit.id
+                                collapsed = if (activeCollapsed.contains(hit.id)) {
+                                    activeCollapsed - hit.id
                                 } else {
-                                    collapsed + hit.id
+                                    activeCollapsed + hit.id
                                 }
                             }
+                            requestFit = true
                         }
                     }
                 }
@@ -184,7 +197,7 @@ fun TopologyGraph(
                 val iconSize = 15.dp.toPx()
 
                 nodes.forEach { parent ->
-                    if (collapsed.contains(parent.id)) return@forEach
+                    if (activeCollapsed.contains(parent.id)) return@forEach
                     parent.children.forEach { child ->
                         val start = Offset(parent.x + nodeW, parent.y)
                         val end = Offset(child.x, child.y)
@@ -204,7 +217,7 @@ fun TopologyGraph(
                 nodes.forEach { node ->
                     val alpha = if (node.allIdle) 0.35f else 1f
                     val topLeft = Offset(node.x, node.y - nodeH / 2f)
-                    val color = colorFor(node.kind).copy(alpha = alpha)
+                    val color = palette.colorFor(node.kind).copy(alpha = alpha)
                     drawRoundRect(
                         color = surface,
                         topLeft = topLeft,
@@ -267,7 +280,7 @@ fun TopologyGraph(
                             val expanded = if (node.kind == NodeKind.CLIENT) {
                                 expandedClients.contains(node.id)
                             } else {
-                                !collapsed.contains(node.id)
+                                !activeCollapsed.contains(node.id)
                             }
                             val signPaint = android.graphics.Paint().apply {
                                 isAntiAlias = true
@@ -288,50 +301,96 @@ fun TopologyGraph(
             }
         }
 
+        val controlShape = RoundedCornerShape(14.dp)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(8.dp)
+                .clip(controlShape)
+                .background(surface.copy(alpha = 0.90f))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), controlShape)
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             val clientIds = remember(nodes) {
                 nodes.filter { it.kind == NodeKind.CLIENT && it.portCount > 0 }.map { it.id }
             }
-            OutlinedButton(
+            TextButton(
                 onClick = {
                     portsOpen = !portsOpen
                     expandedClients = if (portsOpen) clientIds.toSet() else emptySet()
                     requestFit = true
-                }
-            ) { Text(if (portsOpen) "收起端口" else "展开端口") }
-            OutlinedButton(
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) { Text(if (portsOpen) "收起端口" else "展开端口", style = MaterialTheme.typography.labelSmall) }
+            TextButton(
+                onClick = {
+                    collapsed = emptySet()
+                    expandedClients = emptySet()
+                    requestFit = true
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) { Text("展开全部", style = MaterialTheme.typography.labelSmall) }
+            TextButton(
                 onClick = {
                     val (s, o) = fit()
                     scale = s
                     offset = o
-                }
-            ) { Text("重置") }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) { Text("重置", style = MaterialTheme.typography.labelSmall) }
         }
 
         Text(
-            "拖动平移 · 双指缩放 · 点节点展开/折叠",
+            "点节点展开/折叠 · 拖动平移 · 双指缩放",
             style = MaterialTheme.typography.labelSmall,
             color = labelColor,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(10.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(surface.copy(alpha = 0.88f))
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
 }
 
-private fun colorFor(kind: NodeKind): Color = when (kind) {
-    NodeKind.ROOT -> Color(0xFF4F46E5)
-    NodeKind.GROUP -> Color(0xFF0F766E)
-    NodeKind.PROXY -> Color(0xFF2563EB)
-    NodeKind.RULE -> Color(0xFFEA580C)
-    NodeKind.CLIENT -> Color(0xFF64748B)
-    NodeKind.PORT -> Color(0xFF94A3B8)
+private data class NodePalette(
+    val root: Color,
+    val group: Color,
+    val proxy: Color,
+    val rule: Color,
+    val client: Color,
+    val port: Color
+) {
+    fun colorFor(kind: NodeKind): Color = when (kind) {
+        NodeKind.ROOT -> root
+        NodeKind.GROUP -> group
+        NodeKind.PROXY -> proxy
+        NodeKind.RULE -> rule
+        NodeKind.CLIENT -> client
+        NodeKind.PORT -> port
+    }
 }
+
+private val LightNodePalette = NodePalette(
+    root = Color(0xFF4F46E5),
+    group = Color(0xFF0F766E),
+    proxy = Color(0xFF2563EB),
+    rule = Color(0xFFEA580C),
+    client = Color(0xFF64748B),
+    port = Color(0xFF94A3B8)
+)
+
+private val DarkNodePalette = NodePalette(
+    root = Color(0xFFA5B4FC),
+    group = Color(0xFF5EEAD4),
+    proxy = Color(0xFF60A5FA),
+    rule = Color(0xFFFB923C),
+    client = Color(0xFF94A3B8),
+    port = Color(0xFFCBD5E1)
+)
 
 private fun DrawScope.drawNodeIcon(kind: NodeKind, topLeft: Offset, s: Float, color: Color) {
     val stroke = 1.4.dp.toPx()
@@ -453,40 +512,40 @@ private fun buildGraph(
     root.expandable = connections.isNotEmpty()
     if (collapsed.contains(root.id)) return root
 
-    connections.groupBy { it.chains.getOrNull(1) ?: "DIRECT" }.forEach { (group, groupConns) ->
+    connections.groupBy { it.chains.getOrNull(1) ?: "DIRECT" }.forEach groupLoop@{ (group, groupConns) ->
         val groupNode = GNode("g:$group", groupLabel(group), null, NodeKind.GROUP)
         groupNode.count = groupConns.size
         groupNode.idleCount = groupConns.count { it.inactive }
         groupNode.traffic = groupConns.sumOf { it.upload + it.download }
         groupNode.expandable = true
         root.children += groupNode
-        if (collapsed.contains(groupNode.id)) return@forEach
+        if (collapsed.contains(groupNode.id)) return@groupLoop
 
-        groupConns.groupBy { it.chains.getOrNull(0) ?: "DIRECT" }.forEach { (proxy, proxyConns) ->
+        groupConns.groupBy { it.chains.getOrNull(0) ?: "DIRECT" }.forEach proxyLoop@{ (proxy, proxyConns) ->
             val proxyNode = GNode("p:$group/$proxy", proxy, null, NodeKind.PROXY)
             proxyNode.count = proxyConns.size
             proxyNode.idleCount = proxyConns.count { it.inactive }
             proxyNode.traffic = proxyConns.sumOf { it.upload + it.download }
             proxyNode.expandable = true
             groupNode.children += proxyNode
-            if (collapsed.contains(proxyNode.id)) return@forEach
+            if (collapsed.contains(proxyNode.id)) return@proxyLoop
 
             proxyConns.groupBy {
                 buildString {
                     append(it.rule.ifBlank { "Match" })
                     if (it.rulePayload.isNotBlank()) append(": ").append(it.rulePayload)
                 }
-            }.forEach { (rule, ruleConns) ->
+            }.forEach ruleLoop@{ (rule, ruleConns) ->
                 val ruleNode = GNode("r:$group/$proxy/$rule", rule, null, NodeKind.RULE)
                 ruleNode.count = ruleConns.size
                 ruleNode.idleCount = ruleConns.count { it.inactive }
                 ruleNode.traffic = ruleConns.sumOf { it.upload + it.download }
                 ruleNode.expandable = true
                 proxyNode.children += ruleNode
-                if (collapsed.contains(ruleNode.id)) return@forEach
+                if (collapsed.contains(ruleNode.id)) return@ruleLoop
 
                 // 同一设备合并；端口作为子节点，默认折叠
-                ruleConns.groupBy { it.sourceIP }.forEach { (ip, clientConns) ->
+                ruleConns.groupBy { it.sourceIP }.forEach clientLoop@{ (ip, clientConns) ->
                     val clientId = "c:$group/$proxy/$rule/$ip"
                     val clientNode = GNode(clientId, labelOf(ip), ip, NodeKind.CLIENT)
                     clientNode.count = clientConns.size

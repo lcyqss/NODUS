@@ -102,11 +102,13 @@ class PolicyBackupService(
             )
         }
 
-    /** 同一 MAC 只保留一条，后出现者覆盖前者。 */
+    /** 同一 id 或同一 MAC 只保留一条，后出现者覆盖前者，避免组名/listener 冲突。 */
     private fun dedupeByMac(list: List<DevicePolicy>): List<DevicePolicy> {
-        val map = LinkedHashMap<String, DevicePolicy>()
-        list.forEach { map[it.mac.lowercase()] = it }
-        return map.values.toList()
+        val byId = LinkedHashMap<String, DevicePolicy>()
+        list.forEach { byId[it.id] = it }
+        val byMac = LinkedHashMap<String, DevicePolicy>()
+        byId.values.forEach { byMac[it.mac.lowercase()] = it }
+        return byMac.values.toList()
     }
 
     /** 导入的标签不能形成循环引用，否则求值会一直为空。 */

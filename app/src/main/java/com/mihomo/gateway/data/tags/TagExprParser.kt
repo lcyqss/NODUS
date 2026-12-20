@@ -36,7 +36,7 @@ object TagExprParser {
     private fun render(expr: TagExpr, names: Map<String, String>, parentPrec: Int): String {
         return when (expr) {
             is TagExpr.Ref -> {
-                val name = names[expr.tagId] ?: expr.tagId
+                val name = quoteName(names[expr.tagId] ?: expr.tagId)
                 if (expr.negated) "¬$name" else name
             }
 

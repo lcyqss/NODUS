@@ -19,17 +19,35 @@ MACFILE=$BASE/mac-policy.tsv
 ULA_PREFIX=fd00:1234::/64
 ULA_ADDR=fd00:1234::1
 TPROXY_PORT=7895
-MARK=0x1
+# 高位 fwmark 位，避免与 Android netd 的低位网络标记冲突
+MARK=0x800000
 TABLE=100
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
 with_lock() {
-  if ! mkdir "$LOCK" 2>/dev/null; then
-    echo "ipv6: busy"
-    return 1
-  fi
-  trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+  i=0
+  while ! mkdir "$LOCK" 2>/dev/null; do
+    old=$(cat "$LOCK/pid" 2>/dev/null)
+    if [ -z "$old" ]; then
+      if [ "$i" -ge 10 ]; then
+        rm -rf "$LOCK"
+        continue
+      fi
+    elif ! kill -0 "$old" 2>/dev/null; then
+      rm -rf "$LOCK"
+      continue
+    fi
+    i=$((i + 1))
+    if [ "$i" -ge 50 ]; then
+      echo "ipv6: busy"
+      return 1
+    fi
+    sleep 0.2
+  done
+  echo $$ > "$LOCK/pid"
+  trap 'rm -rf "$LOCK"' EXIT
+  trap 'rm -rf "$LOCK"; exit 1' INT TERM
   "$@"
 }
 
@@ -40,11 +58,21 @@ read_conf() {
 
 ensure_dns6() {
   if [ ! -f "$DNS_BAK" ]; then
-    grep -m1 '^    listen:' "$CFG" > "$DNS_BAK" 2>/dev/null || true
+    grep -m1 '^[[:space:]]*listen:[[:space:]]' "$CFG" > "$DNS_BAK" 2>/dev/null || true
   fi
   # Normalize to exactly one listen line; repeated enable/disable must not duplicate it.
-  awk 'BEGIN{done=0} /^    listen: / { if(!done){print "    listen: \"[::]:1053\""; done=1} next } {print}' \
-    "$CFG" > "$CFG.tmp" && mv -f "$CFG.tmp" "$CFG"
+  awk '
+    BEGIN { done=0 }
+    /^[[:space:]]*listen:[[:space:]]/ {
+      if (!done) {
+        match($0, /^[[:space:]]*/)
+        print substr($0, 1, RLENGTH) "listen: \"[::]:1053\""
+        done=1
+      }
+      next
+    }
+    { print }
+  ' "$CFG" > "$CFG.tmp" && mv -f "$CFG.tmp" "$CFG"
   reload_core >/dev/null 2>&1 || restart_core >/dev/null 2>&1 || true
 }
 
@@ -52,8 +80,14 @@ restore_dns() {
   if [ -f "$DNS_BAK" ]; then
     LINE=$(cat "$DNS_BAK")
     if [ -n "$LINE" ]; then
-      awk -v line="$LINE" 'BEGIN{done=0} /^    listen: / { if(!done){print line; done=1} next } {print}' \
-        "$CFG" > "$CFG.tmp" && mv -f "$CFG.tmp" "$CFG"
+      awk -v line="$LINE" '
+        BEGIN { done=0 }
+        /^[[:space:]]*listen:[[:space:]]/ {
+          if (!done) { print line; done=1 }
+          next
+        }
+        { print }
+      ' "$CFG" > "$CFG.tmp" && mv -f "$CFG.tmp" "$CFG"
     fi
     rm -f "$DNS_BAK"
     reload_core >/dev/null 2>&1 || true
@@ -108,8 +142,10 @@ setup_tproxy() {
   done
   $IP6 -w -t mangle -C PREROUTING -j MIHOMO6_TPROXY 2>/dev/null ||
     $IP6 -w -t mangle -I PREROUTING 1 -j MIHOMO6_TPROXY
+  ip -6 rule del fwmark 0x1/0x1 table "$TABLE" priority 9999 2>/dev/null
+  while ip -6 rule del fwmark "$MARK/$MARK" table "$TABLE" priority 9999 2>/dev/null; do :; done
   ip -6 rule add fwmark "$MARK/$MARK" table "$TABLE" priority 9999 2>/dev/null
-  ip -6 route add local default dev lo table "$TABLE" 2>/dev/null
+  ip -6 route replace local default dev lo table "$TABLE" 2>/dev/null
 }
 
 syncmac() {
@@ -172,6 +208,7 @@ teardown() {
   $IP6 -w -t mangle -D PREROUTING -j MIHOMO6_TPROXY 2>/dev/null
   $IP6 -w -t mangle -F MIHOMO6_TPROXY 2>/dev/null
   $IP6 -w -t mangle -X MIHOMO6_TPROXY 2>/dev/null
+  ip -6 rule del fwmark 0x1/0x1 table "$TABLE" 2>/dev/null
   ip -6 rule del fwmark "$MARK/$MARK" table "$TABLE" 2>/dev/null
   ip -6 route del local default dev lo table "$TABLE" 2>/dev/null
   for IF in $(list_gateways); do
@@ -195,6 +232,11 @@ enable() {
     fi
     return 1
   fi
+  if ! pidof mihomo >/dev/null 2>&1; then
+    log "enable failed: mihomo is not running"
+    echo "ipv6: mihomo is not running"
+    return 1
+  fi
   if grep -q '^BLOCK_IPV6=' "$CONF" 2>/dev/null; then
     sed -i 's/^BLOCK_IPV6=.*/BLOCK_IPV6=0/' "$CONF"
   else
@@ -213,24 +255,16 @@ enable() {
   else
     printf '\nIPV6_GATEWAY=1\n' >> "$CONF"
   fi
-  if ! pidof mihomo >/dev/null 2>&1; then
-    log "enable failed: mihomo is not running"
-    echo "ipv6: mihomo is not running"
-    return 1
-  fi
   log "enabled prefix=$ULA_PREFIX"
   status
 }
 
-# 只拆除 IPv6 网关，不改动 BLOCK_IPV6。
-# 用于「停止整个网关」：停止时不该顺手改写用户的 IPv6 拦截设置。
+# 只拆除 IPv6 网关，不改动 BLOCK_IPV6 / IPV6_GATEWAY。
+# 用于「停止整个网关」和上游暂时无 IPv6 路由：保留用户开关，重启/网络恢复后自动重建。
 stop_gateway() {
   teardown
   restore_dns
-  if grep -q '^IPV6_GATEWAY=' "$CONF" 2>/dev/null; then
-    sed -i 's/^IPV6_GATEWAY=.*/IPV6_GATEWAY=0/' "$CONF"
-  fi
-  log "stopped (block setting kept)"
+  log "stopped (settings kept)"
 }
 
 disable() {

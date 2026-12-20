@@ -49,8 +49,8 @@ fun BottomMessage(
                 modifier = Modifier
                     .widthIn(max = 420.dp)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.86f)
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f)
             ) {
                 Text(
                     lastMessage.orEmpty(),

@@ -67,8 +67,24 @@ class OverviewViewModel(
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
             .format(java.util.Date())
 
+    private var trackedDay: String = todayKey()
+
     private val _stats = MutableStateFlow(OverviewStats())
     val stats: StateFlow<OverviewStats> = _stats.asStateFlow()
+
+    /** 页面是否在前台可见：隐藏时暂停 5 秒一次的连接列表轮询（响应体很大）。 */
+    private var visible = false
+
+    fun setVisible(value: Boolean) {
+        if (visible == value) return
+        visible = value
+        if (value) {
+            viewModelScope.launch {
+                updateConnectionsStats()
+                loadCurrentNode()
+            }
+        }
+    }
 
     private val _currentGroup = MutableStateFlow<String?>(null)
     val currentGroup: StateFlow<String?> = _currentGroup.asStateFlow()
@@ -82,18 +98,58 @@ class OverviewViewModel(
     private val _runtimeMode = MutableStateFlow("rule")
     val runtimeMode: StateFlow<String> = _runtimeMode.asStateFlow()
 
+    private val _modeBusy = MutableStateFlow(false)
+    val modeBusy: StateFlow<Boolean> = _modeBusy.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    fun clearMessage() {
+        _message.value = null
+    }
+
+    fun setRuntimeMode(mode: String) {
+        if (mode !in setOf("rule", "global", "direct")) return
+        if (_modeBusy.value) return
+        viewModelScope.launch {
+            _modeBusy.value = true
+            gateway.setRuntimeMode(mode)
+                .onSuccess {
+                    updateRuntimeMode(mode)
+                    val label = when (mode) {
+                        "global" -> "全局"
+                        "direct" -> "直连"
+                        else -> "规则"
+                    }
+                    val suffix = if (gateway.state.value.running) "" else "（网关未运行，启动后生效）"
+                    _message.value = "运行模式: $label$suffix"
+                }
+                .onFailure { _message.value = "切换失败: ${it.message}" }
+            _modeBusy.value = false
+        }
+    }
+
     init {
         viewModelScope.launch { gateway.refresh() }
-        viewModelScope.launch { api.configs().onSuccess { _runtimeMode.value = it.mode } }
+        viewModelScope.launch {
+            api.configs().onSuccess { updateRuntimeMode(it.mode) }
+        }
         viewModelScope.launch {
             val s = settings.settings.first()
-            if (s.todayDate == todayKey()) {
+            _runtimeMode.value = s.runtimeMode
+            trackedDay = todayKey()
+            if (s.todayDate == trackedDay) {
                 _today.value = Traffic(s.todayUp, s.todayDown)
             }
         }
         viewModelScope.launch { loadCurrentNode() }
         viewModelScope.launch {
             api.trafficFlow().collectWithBackoff { traffic ->
+                val day = todayKey()
+                if (day != trackedDay) {
+                    trackedDay = day
+                    _today.value = Traffic(0, 0)
+                }
                 _traffic.value = traffic
                 _upHistory.update { list -> (list + traffic.up).takeLast(60) }
                 _downHistory.update { list -> (list + traffic.down).takeLast(60) }
@@ -104,7 +160,7 @@ class OverviewViewModel(
                     val snapshot = _today.value
                     settings.update {
                         it.copy(
-                            todayDate = todayKey(),
+                            todayDate = trackedDay,
                             todayUp = snapshot.up,
                             todayDown = snapshot.down
                         )
@@ -119,7 +175,7 @@ class OverviewViewModel(
         viewModelScope.launch {
             repeat(10) {
                 delay(3000)
-                if (!gateway.state.value.running) {
+                if (visible && !gateway.state.value.running) {
                     val desired = runCatching { settings.settings.first().desiredRunning }.getOrDefault(true)
                     if (desired) gateway.refresh()
                 }
@@ -127,19 +183,22 @@ class OverviewViewModel(
         }
         viewModelScope.launch {
             while (isActive) {
-                api.connections().onSuccess { list ->
-                    val annotated = AppContainer.connectionActivity.annotate(list)
-                    _stats.value = OverviewStats(
-                        connections = annotated.size,
-                        activeConnections = annotated.count { !it.inactive },
-                        idleConnections = annotated.count { it.inactive },
-                        uploadTotal = annotated.sumOf { it.upload },
-                        downloadTotal = annotated.sumOf { it.download }
-                    )
-                }
-                loadCurrentNode()
+                if (visible) updateConnectionsStats()
                 delay(5000)
             }
+        }
+    }
+
+    private suspend fun updateConnectionsStats() {
+        api.connections().onSuccess { list ->
+            val annotated = AppContainer.connectionActivity.annotate(list)
+            _stats.value = OverviewStats(
+                connections = annotated.size,
+                activeConnections = annotated.count { !it.inactive },
+                idleConnections = annotated.count { it.inactive },
+                uploadTotal = annotated.sumOf { it.upload },
+                downloadTotal = annotated.sumOf { it.download }
+            )
         }
     }
 
@@ -158,7 +217,22 @@ class OverviewViewModel(
     fun refresh() {
         viewModelScope.launch {
             gateway.refresh()
+            api.configs().onSuccess { updateRuntimeMode(it.mode) }
             loadCurrentNode()
+        }
+    }
+
+    /** 从设置页切回首页时刷新运行模式，避免展示旧的 rule/global/direct。 */
+    fun refreshRuntimeMode() {
+        viewModelScope.launch {
+            api.configs().onSuccess { updateRuntimeMode(it.mode) }
+        }
+    }
+
+    private fun updateRuntimeMode(mode: String) {
+        _runtimeMode.value = mode
+        viewModelScope.launch {
+            settings.update { if (it.runtimeMode == mode) it else it.copy(runtimeMode = mode) }
         }
     }
 

@@ -125,34 +125,45 @@ class DomainPolicyRepository(
     }
 
     override suspend fun evaluateRouting(): Result<Int> = withContext(Dispatchers.IO) {
-        val policies = policies().filter { it.enabled && it.mode == DomainTargetMode.SELECTOR && it.maxDelayMs > 0 }
-        if (policies.isEmpty()) return@withContext Result.success(0)
-        val allNodes = runCatching { catalog.nodes() }.getOrElse { emptyList() }
-        val allTags = runCatching { tagRepository.allTags(allNodes) }.getOrElse { emptyList() }
-        val targets = policies.mapNotNull { policy ->
-            val resolved = resolveTarget(policy, allNodes, allTags) ?: return@mapNotNull null
-            if (resolved.primaryNodes.isEmpty() || resolved.fallbackNodes.isEmpty()) return@mapNotNull null
-            SelectorTarget(
-                key = "dom:" + policy.id,
-                rootGroup = policy.groupName,
-                primaryGroup = policy.groupName + SelectorCompiler.PRIMARY_SUFFIX,
-                fallbackGroup = policy.groupName + SelectorCompiler.FALLBACK_SUFFIX,
-                maxDelayMs = policy.maxDelayMs,
-                intervalSec = policy.scheduleIntervalSec
-            )
+        try {
+            val policies = policies().filter { it.enabled && it.mode == DomainTargetMode.SELECTOR && it.maxDelayMs > 0 }
+            if (policies.isEmpty()) return@withContext Result.success(0)
+            val allNodes = catalog.nodes()
+            val allTags = tagRepository.allTags(allNodes)
+            val targets = policies.mapNotNull { policy ->
+                val resolved = resolveTarget(policy, allNodes, allTags) ?: return@mapNotNull null
+                if (resolved.primaryNodes.isEmpty() || resolved.fallbackNodes.isEmpty()) return@mapNotNull null
+                SelectorTarget(
+                    key = "dom:" + policy.id,
+                    rootGroup = policy.groupName,
+                    primaryGroup = policy.groupName + SelectorCompiler.PRIMARY_SUFFIX,
+                    fallbackGroup = policy.groupName + SelectorCompiler.FALLBACK_SUFFIX,
+                    maxDelayMs = policy.maxDelayMs,
+                    intervalSec = policy.scheduleIntervalSec
+                )
+            }
+            if (targets.isEmpty()) return@withContext Result.success(0)
+            val defaultSec = settings.settings.first().policyIntervalSec.coerceIn(30, 300)
+            Result.success(selectorEvaluator.evaluate(targets, defaultSec))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
-        if (targets.isEmpty()) return@withContext Result.success(0)
-        val defaultSec = settings.settings.first().policyIntervalSec.coerceIn(30, 300)
-        Result.success(selectorEvaluator.evaluate(targets, defaultSec))
     }
 
     override suspend fun renderContribution(): Result<com.mihomo.gateway.data.config.DomainContribution> =
-        runCatching {
+        try {
             val policies = policies().filter { it.enabled }
-            val allNodes = runCatching { catalog.nodes() }.getOrElse { emptyList() }
-            val allTags = runCatching { tagRepository.allTags(allNodes) }.getOrElse { emptyList() }
+            // 节点/标签读取失败必须中止应用，不能当成空结果把域名策略静默清空
+            val allNodes = catalog.nodes()
+            val allTags = tagRepository.allTags(allNodes)
             val resolved = policies.mapNotNull { resolveTarget(it, allNodes, allTags) }
-            DomainPolicyCompiler.compile(resolved)
+            Result.success(DomainPolicyCompiler.compile(resolved))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
 
     private fun resolveTarget(

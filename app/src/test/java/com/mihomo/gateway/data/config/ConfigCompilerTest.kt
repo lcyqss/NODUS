@@ -82,4 +82,58 @@ class ConfigCompilerTest {
         val twice = ConfigCompiler.compile(once, sections, previousCustomRules = sections.customRuleLines, previousDomainRules = sections.domainRules)
         assertEquals(once.trimEnd(), twice.trimEnd())
     }
+
+    @Test
+    fun `identical subscription rule is not removed with managed snapshot`() {
+        val baseWithSame = """
+            proxies:
+              - { name: a, type: ss, server: 1.1.1.1, port: 1, cipher: aes-128-gcm, password: x }
+            rules:
+              - DOMAIN-SUFFIX,example.com,DIRECT
+              - MATCH,DIRECT
+        """.trimIndent()
+        val line = "DOMAIN-SUFFIX,example.com,DIRECT"
+        val custom = ManagedSections(customRuleLines = listOf(line))
+        val regex = Regex("DOMAIN-SUFFIX,example\\.com,DIRECT")
+
+        val once = ConfigCompiler.compile(baseWithSame, custom)
+        assertEquals(2, regex.findAll(once).count())
+
+        val twice = ConfigCompiler.compile(
+            once,
+            custom,
+            previousCustomRules = listOf(line)
+        )
+        assertEquals(2, regex.findAll(twice).count())
+
+        val removed = ConfigCompiler.compile(
+            twice,
+            ManagedSections(),
+            previousCustomRules = listOf(line)
+        )
+        assertEquals(1, regex.findAll(removed).count())
+    }
+
+    @Test
+    fun `invalid yaml fails loudly instead of returning unchanged config`() {
+        val bad = "proxies:\n  - { name: a, type: ss\nrules:\n  - MATCH,DIRECT"
+        val error = runCatching { ConfigCompiler.compile(bad, ManagedSections()) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error!!.message!!.contains("YAML"))
+    }
+
+    @Test
+    fun `yaml 1_2 keeps on off yes no as strings`() {
+        val raw = """
+            proxies:
+              - { name: on, type: ss, server: 1.1.1.1, port: 1, cipher: aes-128-gcm, password: off }
+            rules:
+              - MATCH,DIRECT
+        """.trimIndent()
+        val out = ConfigCompiler.compile(raw, ManagedSections())
+        assertTrue(out.contains("on"))
+        assertTrue(out.contains("off"))
+        assertFalse(out.contains("name: true"))
+        assertFalse(out.contains("password: false"))
+    }
 }

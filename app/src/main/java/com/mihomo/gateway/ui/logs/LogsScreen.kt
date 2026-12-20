@@ -43,6 +43,7 @@ import com.mihomo.gateway.ui.components.SegmentedControl
 import com.mihomo.gateway.ui.components.SubPageHeader
 import com.mihomo.gateway.ui.components.Tag
 import com.mihomo.gateway.ui.rules.RulesScreen
+import com.mihomo.gateway.ui.theme.warningColor
 import android.content.Intent
 
 @Composable
@@ -55,11 +56,11 @@ fun LogsScreen(
     val logs by logsVm.logs.collectAsState()
     val level by logsVm.level.collectAsState()
     val paused by logsVm.paused.collectAsState()
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
 
     LaunchedEffect(tab, level) {
-        if (tab == 0) logsVm.start(level)
+        if (tab == 0) logsVm.start(level, clear = false)
     }
     DisposableEffect(Unit) {
         onDispose { logsVm.stop() }
@@ -70,14 +71,14 @@ fun LogsScreen(
             SubPageHeader(
                 title = if (showRulesTab && tab == 1) "规则" else "日志",
                 subtitle = if (showRulesTab && tab == 1) "自定义规则优先于订阅规则"
-                else "实时输出 · 最多保留 500 行",
+                else "实时输出 · 最近 500 行 · 已持久化",
                 onBack = onBack
             )
         } else {
             ScreenHeader(
                 title = if (showRulesTab && tab == 1) "规则" else "日志",
                 subtitle = if (showRulesTab && tab == 1) "自定义规则优先于订阅规则"
-                else "实时输出 · 最多保留 500 行"
+                else "实时输出 · 最近 500 行 · 已持久化"
             ) {
                 if (showRulesTab) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -106,7 +107,7 @@ fun LogsScreen(
                 logs = filtered,
                 level = level,
                 paused = paused,
-                onLevel = { logsVm.start(it) },
+                onLevel = { logsVm.setLevel(it) },
                 onPause = { logsVm.pause() },
                 onResume = { logsVm.resume() },
                 onClear = { logsVm.clear() },
@@ -190,8 +191,8 @@ private fun LogsTab(
                 Tag(
                     text = entry.level.take(4),
                     color = when (entry.level) {
-                        "error" -> Color(0xFFDC2626)
-                        "warning" -> Color(0xFFEA580C)
+                        "error" -> MaterialTheme.colorScheme.error
+                        "warning" -> warningColor()
                         else -> MaterialTheme.colorScheme.primary
                     }
                 )

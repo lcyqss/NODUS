@@ -93,7 +93,12 @@ class ProfileRepositoryImpl(
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return Result.failure(IllegalArgumentException("请输入 http(s) 订阅链接"))
         }
-        val body = download(url).getOrElse { return Result.failure(it) }
+        val body = download(url).getOrElse { error ->
+            updateProfileMeta(profile.id) {
+                it.copy(lastError = error.message?.take(120)?.ifBlank { "下载失败" } ?: "下载失败")
+            }
+            return Result.failure(error)
+        }
         val meta = runCatching { parseMeta(body) }.getOrElse { ProfileFetch(0, emptyList()) }
         val cache = cacheFile(profile)
         runCatching {
@@ -107,7 +112,11 @@ class ProfileRepositoryImpl(
             }
         }.onFailure { return Result.failure(it) }
         updateProfileMeta(profile.id) {
-            it.copy(lastUpdateAt = System.currentTimeMillis(), nodeCount = meta.nodeCount)
+            it.copy(
+                lastUpdateAt = System.currentTimeMillis(),
+                nodeCount = meta.nodeCount,
+                lastError = ""
+            )
         }
         return Result.success(meta)
     }
@@ -118,9 +127,7 @@ class ProfileRepositoryImpl(
             if (!cache.exists()) {
                 return@withContext Result.failure(IllegalStateException("没有可用的缓存配置，请先更新"))
             }
-            val installed = install(cache)
-            if (installed.isSuccess) setActive(profile.id)
-            installed
+            install(cache, profile)
         }
 
     override suspend fun switchTo(profile: SubscriptionProfile): Result<Unit> =
@@ -153,7 +160,12 @@ class ProfileRepositoryImpl(
             }
             updated++
             if (profile.id == current.activeSubId) {
-                installFromCache(profile).onFailure { lastError = it }
+                installFromCache(profile).onFailure { error ->
+                    lastError = error
+                    updateProfileMeta(profile.id) {
+                        it.copy(lastError = error.message?.take(120) ?: "应用订阅失败")
+                    }
+                }
             }
         }
         if (updated == 0 && lastError != null) {
@@ -214,7 +226,7 @@ class ProfileRepositoryImpl(
     }
 
     private fun cacheFile(profile: SubscriptionProfile): File =
-        File(File(context.filesDir, "profiles"), "${profile.id}.yaml")
+        File(File(context.filesDir, "profiles"), "${SubscriptionCodec.cacheId(profile.id)}.yaml")
 
     private fun parseMeta(body: String): ProfileFetch {
         val root = Yaml(SafeConstructor()).load<Any?>(body) as? Map<*, *>
@@ -250,8 +262,21 @@ class ProfileRepositoryImpl(
         }
     }
 
+    private suspend fun restoreActive(id: String, name: String) {
+        settings.update { it.copy(activeSubId = id, subName = name) }
+    }
+
     /** 原子替换：先备份，切换订阅配置并保留用户选择的地址族和运行模式；不可用则回滚。 */
-    private suspend fun install(file: File): Result<Unit> = installMutex.withLock {
+    private suspend fun install(file: File, profile: SubscriptionProfile): Result<Unit> = installMutex.withLock {
+        val previousSettings = settings.settings.first()
+        val switched = previousSettings.activeSubId != profile.id
+        // 先切到目标订阅，策略编译时 NodeCatalog 才能读取新订阅的节点
+        if (switched) setActive(profile.id)
+        suspend fun abort(message: String): Result<Unit> {
+            if (switched) restoreActive(previousSettings.activeSubId, previousSettings.subName)
+            return Result.failure(IllegalStateException(message))
+        }
+
         val backup = "$base/config.yaml.bak.auto"
         val running = coreRunning()
         val modeArg = currentIpModeArg()
@@ -260,53 +285,69 @@ class ProfileRepositoryImpl(
 
         val prepare = shell.run("cp -f $base/config.yaml $backup", 20_000)
         if (prepare.code != 0) {
-            return@withLock Result.failure(IllegalStateException("备份配置失败"))
+            return@withLock abort("备份配置失败")
         }
 
+        val quotedFile = "'${file.absolutePath.replace("'", "'\\''")}'"
         val replace = shell.run(
-            "cp -f ${file.absolutePath} $base/config.yaml && " +
+            "cp -f $quotedFile $base/config.yaml && " +
                 "sh $base/ensure_config.sh && sh $base/set-ipver.sh $modeArg",
             90_000
         )
         if (replace.code != 0) {
             rollback(backup, modeArg, running)
-            return@withLock Result.failure(IllegalStateException("应用配置失败: ${replace.stdout.take(200)}"))
+            return@withLock abort("应用配置失败: ${replace.stdout.take(200)}")
         }
         writeRuntimeMode(runtimeMode)
 
         // 内核运行中才需要等 API 就绪；停止状态下只落盘，等下次启动生效
         if (running && !waitReady()) {
             rollback(backup, modeArg, running)
-            return@withLock Result.failure(IllegalStateException("新配置无法启动，已回滚"))
+            return@withLock abort("新配置无法启动，已回滚")
         }
 
         // 自定义规则 / 设备策略 / 域名策略统一编译进配置
+        // 此时 config.yaml 是全新的订阅原文，不含旧受管块，因此不传旧快照做剥离，
+        // 避免订阅里恰好与旧自定义规则相同的规则被误删。
         val baseText = shell.run("cat $base/config.yaml 2>/dev/null", 20_000).stdout
         val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
-        val previousRules = snapshot.read()
-        val previousDomainRules = domainSnapshot.read()
-        val compiled = if (baseText.isNotBlank()) {
-            val baseWithRules = ConfigDocument.withCustomRules(baseText, previousRules, ruleLines)
-            val device = devicePolicies.renderContribution(baseWithRules)
-            val domain = domainPolicies.renderContribution()
-            if (device.isSuccess && domain.isSuccess) {
-                val sections = ManagedSections(
-                    customRuleLines = ruleLines,
-                    deviceGroups = device.getOrThrow().groups,
-                    deviceSubRules = device.getOrThrow().subRules,
-                    deviceListeners = device.getOrThrow().listeners,
-                    domainGroups = domain.getOrThrow().groups,
-                    domainRules = domain.getOrThrow().rules
+        var compiledDomainRules: List<String> = emptyList()
+        val compiled = try {
+            if (baseText.isNotBlank()) {
+                val baseWithRules = ConfigDocument.withCustomRules(
+                    baseText,
+                    emptyList(),
+                    ruleLines,
+                    emptyList()
                 )
-                ConfigCompiler.compile(baseText, sections, previousRules, previousDomainRules) to device.getOrThrow()
-            } else {
-                null
-            }
-        } else null
+                val device = devicePolicies.renderContribution(baseWithRules)
+                val domain = domainPolicies.renderContribution()
+                if (device.isSuccess && domain.isSuccess) {
+                    val domainContribution = domain.getOrThrow()
+                    compiledDomainRules = domainContribution.rules
+                    val sections = ManagedSections(
+                        customRuleLines = ruleLines,
+                        deviceGroups = device.getOrThrow().groups,
+                        deviceSubRules = device.getOrThrow().subRules,
+                        deviceListeners = device.getOrThrow().listeners,
+                        domainGroups = domainContribution.groups,
+                        domainRules = domainContribution.rules
+                    )
+                    ConfigCompiler.compile(baseText, sections) to device.getOrThrow()
+                } else {
+                    null
+                }
+            } else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            rollback(backup, modeArg, running)
+            return@withLock abort("配置解析失败，已回滚: ${e.message}")
+        }
 
         if (compiled == null) {
             rollback(backup, modeArg, running)
-            return@withLock Result.failure(IllegalStateException("策略编译失败，已回滚"))
+            return@withLock abort("策略编译失败，已回滚")
         }
 
         val applied = configTransaction.mutate(
@@ -320,23 +361,31 @@ class ProfileRepositoryImpl(
         }
         if (applied.isFailure) {
             rollback(backup, modeArg, running)
-            return@withLock Result.failure(
-                IllegalStateException("配置编译失败，已回滚: ${applied.exceptionOrNull()?.message}")
-            )
+            return@withLock abort("配置编译失败，已回滚: ${applied.exceptionOrNull()?.message}")
         }
-        Log.i(TAG, "config compiled with ${ruleLines.size} rules")
-        devicePolicies.writeSideEffects(compiled.second)
-            .onFailure { Log.w(TAG, "write policy side effects failed: ${it.message}") }
 
         // 两处注入都只改文件：运行中统一热重载一次，失败回滚
         if (running) {
             val reload = api.reloadConfigs()
             if (reload.isFailure) {
                 rollback(backup, modeArg, running)
-                return@withLock Result.failure(
-                    IllegalStateException("配置重载失败，已回滚: ${reload.exceptionOrNull()?.message}")
-                )
+                return@withLock abort("配置重载失败，已回滚: ${reload.exceptionOrNull()?.message}")
             }
+        }
+
+        // 新配置已生效：先写规则文件/防火墙副作用，失败则回滚整次订阅切换
+        devicePolicies.writeSideEffects(compiled.second).onFailure { error ->
+            rollback(backup, modeArg, running, restoreSideEffects = true)
+            return@withLock abort("策略规则应用失败，已回滚: ${error.message}")
+        }
+        // 副作用成功后同步快照/已应用状态
+        val ruleSnapshot = snapshot.write(ruleLines)
+        val domainRuleSnapshot = domainSnapshot.write(compiledDomainRules)
+        runCatching { devicePolicies.markApplied() }
+        rules.markApplied()
+        Log.i(TAG, "config compiled with ${ruleLines.size} rules")
+        if (ruleSnapshot.isFailure || domainRuleSnapshot.isFailure) {
+            return@withLock Result.failure(IllegalStateException("保存规则快照失败"))
         }
         Result.success(Unit)
     }
@@ -359,10 +408,28 @@ class ProfileRepositoryImpl(
         }
     }
 
-    private suspend fun rollback(backup: String, modeArg: String, wasRunning: Boolean) {
+    private suspend fun rollback(
+        backup: String,
+        modeArg: String,
+        wasRunning: Boolean,
+        restoreSideEffects: Boolean = false
+    ) {
         devicePolicies.invalidateAppliedState()
         shell.run("cp -f $backup $base/config.yaml && sh $base/set-ipver.sh $modeArg", 90_000)
         if (wasRunning) waitReady()
+        if (restoreSideEffects) {
+            // 新配置已写出一部分策略副作用：按回滚后的旧配置重新生成并下发
+            val restoredBase = shell.run("cat $base/config.yaml 2>/dev/null", 20_000).stdout
+            if (restoredBase.isNotBlank()) {
+                devicePolicies.renderContribution(restoredBase)
+                    .onSuccess { old ->
+                        devicePolicies.writeSideEffects(old)
+                            .onSuccess { runCatching { devicePolicies.markApplied() } }
+                            .onFailure { Log.w(TAG, "restore policy side effects failed: ${it.message}") }
+                    }
+                    .onFailure { Log.w(TAG, "restore policy contribution failed: ${it.message}") }
+            }
+        }
     }
 
     /** 读取 gateway.conf 中生效的地址族，切换订阅时保持用户选择，不再强制 auto。 */

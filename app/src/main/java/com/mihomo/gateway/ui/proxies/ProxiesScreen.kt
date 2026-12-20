@@ -1,6 +1,7 @@
 package com.mihomo.gateway.ui.proxies
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import com.mihomo.gateway.di.AppContainer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -64,14 +66,12 @@ import com.mihomo.gateway.ui.components.EmptyState
 import com.mihomo.gateway.ui.components.Tag
 import com.mihomo.gateway.ui.components.PullRefreshBox
 import com.mihomo.gateway.ui.icons.GwIcon
+import com.mihomo.gateway.ui.theme.favoriteColor
+import com.mihomo.gateway.ui.theme.successColor
+import com.mihomo.gateway.ui.theme.warningColor
 import com.mihomo.gateway.ui.subscription.SubscriptionManagementPage
 import com.mihomo.gateway.ui.subscription.SubscriptionViewModel
 import kotlinx.coroutines.delay
-
-private val GoodColor = Color(0xFF16A34A)
-private val WarnColor = Color(0xFFEA580C)
-private val BadColor = Color(0xFFDC2626)
-private val FavoriteColor = Color(0xFFF59E0B)
 
 private enum class SortMode(val label: String) {
     Default("默认顺序"),
@@ -92,19 +92,18 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
     val subs by subVm.subscriptions.collectAsState()
     val subSettings by subVm.settings.collectAsState()
     val subBusy by subVm.busy.collectAsState()
-    val subSwitching by subVm.switchingId.collectAsState()
     val subMessage by subVm.message.collectAsState()
     val subRefreshTick by subVm.refreshTick.collectAsState()
-    var showSubPage by remember { mutableStateOf(false) }
+    var showSubPage by rememberSaveable { mutableStateOf(false) }
 
     val currentGroup = state.groups.firstOrNull { it.name == state.selectedGroup }
-    var query by remember { mutableStateOf("") }
-    var searchOpen by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    var sortMode by remember { mutableStateOf(SortMode.Default) }
-    var hideUnavailable by remember { mutableStateOf(false) }
-    var favoritesFirst by remember { mutableStateOf(true) }
-    var jumpNode by remember { mutableStateOf<String?>(null) }
+    var sortMode by rememberSaveable { mutableStateOf(SortMode.Default) }
+    var hideUnavailable by rememberSaveable { mutableStateOf(false) }
+    var favoritesFirst by rememberSaveable { mutableStateOf(true) }
+    var jumpNode by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingNode by AppContainer.navigator.proxyNode.collectAsState()
 
     DisposableEffect(Unit) {
@@ -114,7 +113,10 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
     // 设备策略点「命中节点」后跳到这里：选中包含该节点的组并过滤
     LaunchedEffect(pendingNode, state.groups) {
         val target = pendingNode ?: return@LaunchedEffect
-        if (state.groups.isEmpty()) return@LaunchedEffect
+        if (state.groups.isEmpty()) {
+            if (!state.loading) AppContainer.navigator.consumeProxyNode()
+            return@LaunchedEffect
+        }
         val candidates = state.groups.filter { g ->
             g.name != "GLOBAL" && !com.mihomo.gateway.data.policy.ProxyCatalog.isInternalGroup(g.name) &&
                 g.members.any { it.name == target }
@@ -156,6 +158,12 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
         if (subMessage != null) {
             delay(4000)
             subVm.clearMessage()
+        }
+    }
+    LaunchedEffect(state.message) {
+        if (state.message != null) {
+            delay(4000)
+            vm.clearMessage()
         }
     }
 
@@ -212,6 +220,10 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
             busy = subBusy,
             onClick = { showSubPage = true }
         )
+        state.message?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
 
         Spacer(Modifier.height(10.dp))
 
@@ -299,8 +311,7 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "${currentGroup.name} · $shownCount 个节点",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
+                                style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -313,7 +324,11 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        ToolIcon(GwIcon.Search, active = searchOpen) {
+                        ToolIcon(
+                            GwIcon.Search,
+                            active = searchOpen,
+                            label = if (searchOpen) "关闭搜索" else "搜索节点"
+                        ) {
                             searchOpen = !searchOpen
                             if (searchOpen) jumpNode = null
                             if (!searchOpen) query = ""
@@ -328,11 +343,11 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
                                     )
                                 }
                             } else {
-                                ToolIcon(GwIcon.Speed) { currentGroup?.let(vm::testGroup) }
+                                ToolIcon(GwIcon.Speed, label = "测速") { vm.testGroup(currentGroup) }
                             }
                         }
                         Box {
-                            ToolIcon(GwIcon.Sort) { menuOpen = true }
+                            ToolIcon(GwIcon.Sort, label = "排序与筛选") { menuOpen = true }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                 SortMode.entries.forEach { mode ->
                                     DropdownMenuItem(
@@ -417,6 +432,7 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
                                     canSelect = currentGroup.type == "Selector",
                                     favorite = favorites.contains(node.name),
                                     onFavorite = { vm.toggleFavorite(node.name) },
+                                    onTest = { vm.testNode(node) },
                                     onClick = {
                                         if (currentGroup.type == "Selector") {
                                             vm.selectNode(currentGroup.name, node.name)
@@ -440,53 +456,50 @@ private fun SubscriptionRow(
     busy: Boolean,
     onClick: () -> Unit
 ) {
+    val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                "订阅",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                "$subsCount 个订阅",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
-        }
+        Text(
+            "订阅",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            activeName ?: if (subsCount == 0) "添加订阅" else "未启用",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
         if (busy) {
             CircularProgressIndicator(
                 modifier = Modifier.size(16.dp),
                 strokeWidth = 2.dp,
                 color = MaterialTheme.colorScheme.primary
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(8.dp))
         }
         Text(
-            when {
-                subsCount == 0 -> "添加 ›"
-                activeName != null -> "$activeName 已启用 ›"
-                else -> "未启用 ›"
-            },
-            style = MaterialTheme.typography.labelSmall,
+            if (subsCount == 0) "添加" else "管理",
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 200.dp)
+            maxLines = 1
         )
         Text(
             "›",
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.outline,
-            modifier = Modifier.padding(start = 6.dp)
+            modifier = Modifier.padding(start = 4.dp)
         )
     }
 }
@@ -523,15 +536,27 @@ private fun GroupChip(name: String, selected: Boolean, onClick: () -> Unit) {
             .clip(shape)
             .background(
                 if (selected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceVariant
+                else MaterialTheme.colorScheme.surface
+            )
+            .then(
+                if (!selected) {
+                    Modifier.border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        shape
+                    )
+                } else {
+                    Modifier
+                }
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .padding(horizontal = 15.dp, vertical = 8.dp)
     ) {
         Text(
             name,
             style = MaterialTheme.typography.bodySmall,
-            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1
         )
@@ -548,9 +573,9 @@ private fun SearchField(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         GwIcon(
@@ -584,8 +609,10 @@ private fun SearchField(
         if (query.isNotEmpty()) {
             Box(
                 Modifier
-                    .clickable { onQueryChange("") }
-                    .padding(4.dp)
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClickLabel = "清空搜索") { onQueryChange("") },
+                contentAlignment = Alignment.Center
             ) {
                 GwIcon(
                     GwIcon.Close,
@@ -616,22 +643,29 @@ private fun NodeRow(
     canSelect: Boolean,
     favorite: Boolean,
     onFavorite: () -> Unit,
+    onTest: () -> Unit,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .clickable(enabled = canSelect, onClick = onClick)
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
-            .padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            .border(
+                1.dp,
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                shape
+            )
+            .clickable(enabled = canSelect, onClick = onClick)
+            .padding(start = 5.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             Modifier
                 .width(3.dp)
-                .height(28.dp)
+                .height(30.dp)
                 .background(
                     if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
                     RoundedCornerShape(2.dp)
@@ -640,15 +674,19 @@ private fun NodeRow(
         Spacer(Modifier.width(4.dp))
         Box(
             Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onFavorite),
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(
+                    onClickLabel = if (favorite) "取消收藏" else "收藏节点",
+                    onClick = onFavorite
+                ),
             contentAlignment = Alignment.Center
         ) {
             GwIcon(
                 if (favorite) GwIcon.StarFilled else GwIcon.Star,
                 Modifier.size(18.dp),
-                tint = if (favorite) FavoriteColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                tint = if (favorite) favoriteColor() else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                contentDescription = if (favorite) "已收藏" else "未收藏"
             )
         }
         Spacer(Modifier.width(2.dp))
@@ -690,21 +728,25 @@ private fun NodeRow(
             DelayMeter(
                 delay = delay ?: node.delay,
                 testing = testing,
-                failed = failed
+                failed = failed,
+                onTest = onTest
             )
         }
     }
 }
 
 @Composable
-private fun DelayMeter(delay: Int?, testing: Boolean, failed: Boolean) {
+private fun DelayMeter(delay: Int?, testing: Boolean, failed: Boolean, onTest: () -> Unit) {
+    val good = successColor()
+    val warn = warningColor()
+    val bad = MaterialTheme.colorScheme.error
     val color = when {
         testing -> MaterialTheme.colorScheme.outline
-        failed -> BadColor
+        failed -> bad
         delay == null || delay <= 0 -> MaterialTheme.colorScheme.outline
-        delay < 200 -> GoodColor
-        delay < 500 -> WarnColor
-        else -> BadColor
+        delay < 200 -> good
+        delay < 500 -> warn
+        else -> bad
     }
     val text = when {
         testing -> "…"
@@ -718,16 +760,24 @@ private fun DelayMeter(delay: Int?, testing: Boolean, failed: Boolean) {
         0f
     }
     Column(
-        modifier = Modifier.width(58.dp),
+        modifier = Modifier
+            .width(64.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(enabled = !testing, onClickLabel = "测试节点延迟", onClick = onTest)
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.End
     ) {
         Text(
             text,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             color = color,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(color.copy(alpha = 0.12f))
+                .padding(horizontal = 7.dp, vertical = 3.dp)
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(5.dp))
         Box(
             Modifier
                 .fillMaxWidth()
@@ -749,25 +799,27 @@ private fun DelayMeter(delay: Int?, testing: Boolean, failed: Boolean) {
 @Composable
 private fun ToolIcon(
     icon: GwIcon,
+    label: String,
     active: Boolean = false,
     onClick: () -> Unit
 ) {
     Box(
         Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .size(40.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(
                 if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                 else Color.Transparent
             )
-            .clickable(onClick = onClick),
+            .clickable(onClickLabel = label, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         GwIcon(
             icon,
             Modifier.size(20.dp),
             tint = if (active) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            contentDescription = label
         )
     }
 }

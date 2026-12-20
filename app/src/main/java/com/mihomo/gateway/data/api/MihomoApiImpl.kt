@@ -175,8 +175,12 @@ class MihomoApiImpl(
                 if (delay > 0) Result.success(delay)
                 else Result.failure(AppError.Protocol(obj.optString("message", "timeout")))
             }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: IOException) {
                 Result.failure(AppError.Network(e))
+            } catch (e: Exception) {
+                Result.failure(AppError.Protocol(e.message ?: "parse"))
             }
         }
 
@@ -202,8 +206,12 @@ class MihomoApiImpl(
                     obj.keys().forEach { key -> map[key] = obj.optInt(key, 0) }
                     Result.success(map)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: IOException) {
                 Result.failure(AppError.Network(e))
+            } catch (e: Exception) {
+                Result.failure(AppError.Protocol(e.message ?: "parse"))
             }
         }
 
@@ -263,8 +271,12 @@ class MihomoApiImpl(
                         .mapNotNull { index -> arr.optJSONObject(index)?.optString("data") }
                     Result.success(answers)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: IOException) {
                 Result.failure(AppError.Network(e))
+            } catch (e: Exception) {
+                Result.failure(AppError.Protocol(e.message ?: "parse"))
             }
         }
 

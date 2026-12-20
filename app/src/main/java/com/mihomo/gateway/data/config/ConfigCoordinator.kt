@@ -8,6 +8,7 @@ import com.mihomo.gateway.data.policy.toPolicyRule
 import com.mihomo.gateway.data.policy.DomainPolicyApplier
 import com.mihomo.gateway.data.repo.RuleRepository
 import com.mihomo.gateway.data.store.RuleSnapshotStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -28,9 +29,19 @@ class ConfigCoordinator(
 ) {
 
     suspend fun apply(reason: String): Result<ConfigCommit> = withContext(Dispatchers.IO) {
+        try {
+            applyLocked(reason)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun applyLocked(reason: String): Result<ConfigCommit> {
         val current = shell.run("cat $base/config.yaml 2>/dev/null", 20_000).stdout
         if (current.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("读取配置失败"))
+            return Result.failure(IllegalStateException("读取配置失败"))
         }
 
         val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
@@ -38,10 +49,10 @@ class ConfigCoordinator(
         val previousDomainRules = domainSnapshot.read()
         val baseWithRules = ConfigDocument.withCustomRules(current, previousRules, ruleLines, previousDomainRules)
         val device = devicePolicies.renderContribution(baseWithRules).getOrElse {
-            return@withContext Result.failure(it)
+            return Result.failure(it)
         }
         val domain = domainPolicies.renderContribution().getOrElse {
-            return@withContext Result.failure(it)
+            return Result.failure(it)
         }
 
         val compiled = ConfigCompiler.compile(
@@ -68,16 +79,22 @@ class ConfigCoordinator(
             compiled to Unit
         }
         if (applied.isFailure) {
-            return@withContext Result.failure(applied.exceptionOrNull()!!)
+            return Result.failure(applied.exceptionOrNull()!!)
         }
+
+        // 配置已提交/重载：先落新快照，后续副作用失败也不会在下次应用时重复注入规则
+        val snapshotWritten = snapshot.write(ruleLines)
+        val domainSnapshotWritten = domainSnapshot.write(domain.rules)
 
         // 配置可能未变化，但设备 IP / direct DNS 仍可能变化
         devicePolicies.writeSideEffects(device).getOrElse {
-            return@withContext Result.failure(it)
+            return Result.failure(it)
         }
         runCatching { devicePolicies.markApplied() }
-        snapshot.write(ruleLines)
-        domainSnapshot.write(domain.rules)
-        Result.success(applied.getOrThrow().commit)
+        rules.markApplied()
+        if (snapshotWritten.isFailure || domainSnapshotWritten.isFailure) {
+            return Result.failure(IllegalStateException("保存规则快照失败"))
+        }
+        return Result.success(applied.getOrThrow().commit)
     }
 }

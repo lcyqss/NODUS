@@ -75,6 +75,8 @@ class AppUpdateRepositoryImpl(
                         )
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -125,6 +127,8 @@ class AppUpdateRepositoryImpl(
                 }
             }
             Result.success(target)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "download failed", e)
             Result.failure(e)
@@ -145,15 +149,41 @@ class AppUpdateRepositoryImpl(
         private const val TAG = "GW-Update"
         val RELEASES_API = AppConfig.RELEASES_API
 
-        /** 语义化版本比较，忽略前缀和预发布后缀。 */
+        /** 语义化版本比较：忽略前缀/构建元数据，预发布版本低于同版本正式版。 */
         fun compareVersion(a: String, b: String): Int {
-            val left = a.removePrefix("v").split("-", "+").first().split(".").mapNotNull { it.toIntOrNull() }
-            val right = b.removePrefix("v").split("-", "+").first().split(".").mapNotNull { it.toIntOrNull() }
-            val size = maxOf(left.size, right.size)
+            fun split(v: String): Pair<List<Int>, String?> {
+                val clean = v.removePrefix("v").substringBefore("+")
+                val dash = clean.indexOf('-')
+                val core = if (dash >= 0) clean.substring(0, dash) else clean
+                val pre = if (dash >= 0) clean.substring(dash + 1).takeIf { it.isNotBlank() } else null
+                return core.split(".").mapNotNull { it.toIntOrNull() } to pre
+            }
+            val (leftCore, leftPre) = split(a)
+            val (rightCore, rightPre) = split(b)
+            val size = maxOf(leftCore.size, rightCore.size)
             for (i in 0 until size) {
-                val l = left.getOrElse(i) { 0 }
-                val r = right.getOrElse(i) { 0 }
+                val l = leftCore.getOrElse(i) { 0 }
+                val r = rightCore.getOrElse(i) { 0 }
                 if (l != r) return l.compareTo(r)
+            }
+            if (leftPre == null && rightPre == null) return 0
+            if (leftPre == null) return 1
+            if (rightPre == null) return -1
+            val leftParts = leftPre.split(".")
+            val rightParts = rightPre.split(".")
+            val parts = maxOf(leftParts.size, rightParts.size)
+            for (i in 0 until parts) {
+                val l = leftParts.getOrNull(i) ?: return -1
+                val r = rightParts.getOrNull(i) ?: return 1
+                val ln = l.toIntOrNull()
+                val rn = r.toIntOrNull()
+                val cmp = when {
+                    ln != null && rn != null -> ln.compareTo(rn)
+                    ln != null -> -1
+                    rn != null -> 1
+                    else -> l.compareTo(r)
+                }
+                if (cmp != 0) return cmp
             }
             return 0
         }

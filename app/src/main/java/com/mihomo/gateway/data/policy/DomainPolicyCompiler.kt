@@ -25,6 +25,7 @@ object DomainPolicyCompiler {
             val policy = resolved.policy
             if (!policy.enabled) return@forEach
 
+            var newGroups: List<String> = emptyList()
             val targetName = if (policy.mode == DomainTargetMode.SELECTOR) {
                 val compiled = SelectorCompiler.compile(
                     SelectorPlan(
@@ -34,7 +35,7 @@ object DomainPolicyCompiler {
                         maxDelayMs = policy.maxDelayMs
                     )
                 )
-                groups += GroupFactory.renderAll(compiled.groups)
+                newGroups = GroupFactory.renderAll(compiled.groups)
                 compiled.target ?: return@forEach
             } else {
                 resolved.targetName
@@ -42,6 +43,8 @@ object DomainPolicyCompiler {
 
             val policyRules = policy.toPolicyRules(targetName).map { it.toRuleLine() }
             if (policyRules.isEmpty()) return@forEach
+            // 只有真正产出规则时才写入内部组，避免非法 pattern 留下孤立组
+            groups += newGroups
             rules += policyRules
         }
 

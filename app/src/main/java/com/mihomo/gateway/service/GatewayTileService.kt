@@ -1,5 +1,6 @@
 package com.mihomo.gateway.service
 
+import android.content.Intent
 import android.graphics.drawable.Icon
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -25,6 +26,11 @@ class GatewayTileService : TileService() {
                 }
             }
         }
+        // 进程可能是被磁贴拉起的新进程，先同步真实运行状态
+        scope.launch {
+            runCatching { AppContainer.gateway.refresh() }
+            withContext(Dispatchers.Main) { updateTile() }
+        }
     }
 
     override fun onStopListening() {
@@ -36,15 +42,15 @@ class GatewayTileService : TileService() {
     override fun onClick() {
         super.onClick()
         scope.launch {
+            runCatching { AppContainer.gateway.refresh() }
             val running = AppContainer.gateway.state.value.running
-            if (running) {
-                AppContainer.gateway.stop()
-                AppContainer.settings.update { it.copy(desiredRunning = false) }
-            } else {
-                AppContainer.settings.update { it.copy(desiredRunning = true) }
-                AppContainer.gateway.start()
+            withContext(Dispatchers.Main) {
+                // 统一走前台服务入口，保证通知/事件循环/desiredRunning 一致
+                val action = if (running) GatewayService.ACTION_STOP else GatewayService.ACTION_START
+                startForegroundService(
+                    Intent(this@GatewayTileService, GatewayService::class.java).setAction(action)
+                )
             }
-            withContext(Dispatchers.Main) { updateTile() }
         }
     }
 

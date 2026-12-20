@@ -18,9 +18,57 @@ esac
 [ -f "$CFG" ] || { echo "找不到配置"; exit 1; }
 
 cp -f "$CFG" "$CFG.bak.$(date +%s)"
-sed -i 's/ip-version: [a-z0-9-]*, //g' "$CFG"
+# 1) 清理旧 ip-version：兼容行内 flow 与 SnakeYAML 块状写法，只改 proxies 段
+awk '
+  function is_top(s) { return s ~ /^[^[:space:]-]/ }
+  /^proxies:[[:space:]]*$/ { in_proxies=1; print; next }
+  in_proxies && is_top($0) { in_proxies=0 }
+  in_proxies {
+    if ($0 ~ /^[[:space:]]*ip-version:[[:space:]]*[a-z0-9-]+[[:space:]]*$/) next
+    line = $0
+    gsub(/ip-version: [a-z0-9-]+, /, "", line)
+    gsub(/, ip-version: [a-z0-9-]+/, "", line)
+    gsub(/ip-version: [a-z0-9-]+/, "", line)
+    gsub(/,[[:space:]]*,/, ",", line)
+    gsub(/,[[:space:]]*}/, " }", line)
+    print line
+    next
+  }
+  { print }
+' "$CFG" > "$CFG.tmp.1" && mv -f "$CFG.tmp.1" "$CFG"
+
 if [ -n "$VAL" ]; then
-  sed -i "s/\(port: [0-9][0-9]*, \)/\1ip-version: $VAL, /g" "$CFG"
+  # 2) 插入 ip-version：块状在 port 行后追加同缩进字段；flow 在 port: N, 后插入
+  awk -v val="$VAL" '
+    function indentof(s) { match(s, /^[[:space:]]*/); return substr(s, 1, RLENGTH) }
+    function is_top(s) { return s ~ /^[^[:space:]-]/ }
+    function insert_flow(s,   out, pos, rest, abs) {
+      out = s
+      pos = 1
+      while (pos <= length(out)) {
+        rest = substr(out, pos)
+        if (!match(rest, /port: [0-9]+, /)) return out
+        abs = pos + RSTART - 1
+        if (abs == 1 || substr(out, abs - 1, 1) !~ /[A-Za-z0-9_-]/) {
+          return substr(out, 1, abs + RLENGTH - 1) "ip-version: " val ", " substr(out, abs + RLENGTH)
+        }
+        pos = abs + RLENGTH
+      }
+      return out
+    }
+    /^proxies:[[:space:]]*$/ { in_proxies=1; print; next }
+    in_proxies && is_top($0) { in_proxies=0 }
+    in_proxies {
+      if ($0 ~ /^[[:space:]]*port: [0-9]+[[:space:]]*$/) {
+        print
+        print indentof($0) "ip-version: " val
+        next
+      }
+      print insert_flow($0)
+      next
+    }
+    { print }
+  ' "$CFG" > "$CFG.tmp.2" && mv -f "$CFG.tmp.2" "$CFG"
 fi
 
 if [ -f "$CONF" ]; then

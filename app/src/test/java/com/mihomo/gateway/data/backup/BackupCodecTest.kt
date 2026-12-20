@@ -105,6 +105,13 @@ class BackupCodecTest {
     }
 
     @Test
+    fun `runtime mode defaults to persisted app setting`() {
+        val encoded = BackupCodec.encode(AppSettings(runtimeMode = "direct"), emptyList())
+        val decoded = BackupCodec.decode(encoded).getOrThrow()
+        assertEquals("direct", decoded.settings!!.runtimeMode)
+    }
+
+    @Test
     fun `legacy backup without new fields decodes with nulls`() {
         val legacy = """
             {"version":1,"settings":{"subscriptionUrl":"https://old","subName":"旧订阅"}}

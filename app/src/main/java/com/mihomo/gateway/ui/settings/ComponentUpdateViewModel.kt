@@ -11,6 +11,8 @@ import com.mihomo.gateway.data.repo.GatewayController
 import com.mihomo.gateway.data.repo.GeoDataRepository
 import com.mihomo.gateway.data.repo.ProfileRepository
 import com.mihomo.gateway.data.store.SettingsStore
+import com.mihomo.gateway.data.store.UpdateHistoryRecord
+import com.mihomo.gateway.data.store.UpdateHistoryStore
 import com.mihomo.gateway.di.AppContainer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,8 +30,21 @@ class ComponentUpdateViewModel(
     private val geoData: GeoDataRepository = AppContainer.geoData,
     private val core: CoreInstaller = AppContainer.core,
     private val coreUpdates: CoreUpdateRepository = AppContainer.coreUpdates,
-    private val shell: ShellExecutor = AppContainer.shell
+    private val shell: ShellExecutor = AppContainer.shell,
+    private val history: UpdateHistoryStore = AppContainer.updateHistory
 ) : ViewModel() {
+
+    private fun record(category: String, ok: Boolean, title: String, detail: String = "") {
+        history.add(
+            UpdateHistoryRecord(
+                time = System.currentTimeMillis(),
+                category = category,
+                success = ok,
+                title = title,
+                detail = detail.take(200)
+            )
+        )
+    }
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -78,6 +93,7 @@ class ComponentUpdateViewModel(
     }
 
     fun installCore() {
+        if (_busy.value) return
         viewModelScope.launch {
             _busy.value = true
             _message.value = "安装中…"
@@ -97,6 +113,12 @@ class ComponentUpdateViewModel(
                     _message.value = rollbackMessage("新内核启动失败")
                 }
             }
+            record(
+                category = "内核",
+                ok = result.isSuccess && !_message.value.orEmpty().startsWith("新内核启动失败"),
+                title = "强制重装内核",
+                detail = _message.value.orEmpty()
+            )
             refreshComponentVersions()
             _busy.value = false
         }
@@ -116,11 +138,15 @@ class ComponentUpdateViewModel(
             val wasRunning = gateway.state.value.running
             if (wasRunning) gateway.stop()
             val result = core.rollbackToPrevious()
-            if (wasRunning) gateway.start()
+            val started = if (wasRunning) gateway.start() else Result.success(Unit)
             _message.value = result.fold(
-                onSuccess = { "已回退到 $it" },
-                onFailure = { "回退失败: ${it.message}" }
+                onSuccess = { version ->
+                    if (started.isFailure) "已回退到 $version，但启动失败: ${started.exceptionOrNull()?.message}"
+                    else "已回退到 $version"
+                },
+                onFailure = { if (wasRunning) gateway.start(); "回退失败: ${it.message}" }
             )
+            record("内核", result.isSuccess && started.isSuccess, "回退内核", _message.value.orEmpty())
             refreshComponentVersions()
             _busy.value = false
         }
@@ -136,11 +162,14 @@ class ComponentUpdateViewModel(
                 val current = _coreVersion.value.trim()
                 if (info.latest.trim() == current) {
                     _message.value = "内核已是最新：${info.latest}"
+                    record("内核", true, "检查内核更新", "已是最新：${info.latest}")
                 } else {
                     _coreUpdate.value = info
+                    record("内核", true, "检查内核更新", "发现新版本：${info.latest}")
                 }
             }.onFailure {
                 _message.value = "检查内核更新失败: ${it.message}"
+                record("内核", false, "检查内核更新", it.message.orEmpty())
             }
             _busy.value = false
         }
@@ -155,6 +184,7 @@ class ComponentUpdateViewModel(
         if (_busy.value) return
         if (info.sha256.isNullOrBlank()) {
             _message.value = "官方未提供 SHA256，已拒绝安装"
+            record("内核", false, "安装内核 ${info.latest}", "官方未提供 SHA256，已拒绝安装")
             _coreUpdate.value = null
             return
         }
@@ -171,24 +201,29 @@ class ComponentUpdateViewModel(
             val file = download.getOrNull()
             if (file == null) {
                 _message.value = "内核下载失败: ${download.exceptionOrNull()?.message}"
+                record("内核", false, "安装内核 ${info.latest}", _message.value.orEmpty())
                 _busy.value = false
                 return@launch
             }
             if (wasRunning) gateway.stop()
             val installed = core.installBinary(file)
+            var installOk = false
             if (installed.isFailure) {
                 if (wasRunning) gateway.start()
                 _message.value = "内核安装失败: ${installed.exceptionOrNull()?.message}"
             } else if (!wasRunning) {
+                installOk = true
                 _message.value = "内核已安装: ${installed.getOrNull()}"
             } else {
                 val started = gateway.start()
+                installOk = started.isSuccess
                 _message.value = if (started.isSuccess) {
                     "内核已更新: ${info.latest}"
                 } else {
                     rollbackMessage("新内核启动失败")
                 }
             }
+            record("内核", installOk, "安装内核 ${info.latest}", _message.value.orEmpty())
             refreshComponentVersions()
             _busy.value = false
         }
@@ -205,7 +240,8 @@ class ComponentUpdateViewModel(
                 _geoProgress.value = percent(done, total)
             }
             _geoProgress.value = null
-            val changed = result.getOrNull()?.unchanged != true
+            // 只有成功且文件确实变化时才重启网关；失败时不能无谓中断所有客户端
+            val changed = result.isSuccess && result.getOrNull()?.unchanged != true
             if (wasRunning && changed) {
                 gateway.stop()
                 gateway.start()
@@ -220,6 +256,15 @@ class ComponentUpdateViewModel(
                     geoLastVersion = result.getOrNull()?.version ?: it.geoLastVersion
                 )
             }
+            record(
+                category = "Geo",
+                ok = result.isSuccess,
+                title = "手动更新",
+                detail = result.fold(
+                    onSuccess = { "成功 ${it.version}" },
+                    onFailure = { it.message?.take(200) ?: "更新失败" }
+                )
+            )
             refreshComponentVersions()
             _message.value = result.fold(
                 onSuccess = { "Geo 数据已更新: ${it.version}" },

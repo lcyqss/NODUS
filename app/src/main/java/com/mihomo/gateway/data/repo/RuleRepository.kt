@@ -23,8 +23,10 @@ interface RuleRepository {
     val applyState: StateFlow<RulesApplyState>
     fun add(kind: RuleKind, value: String, target: String, noResolve: Boolean): Result<Unit>
     fun update(rule: CustomRule): Result<Unit>
-    fun delete(id: String)
-    fun move(id: String, up: Boolean)
+    /** 用备份中的规则整体替换现有规则（保留顺序与 enabled/noResolve）。 */
+    fun replaceAll(rules: List<CustomRule>): Result<Unit>
+    fun delete(id: String): Result<Unit>
+    fun move(id: String, up: Boolean): Result<Unit>
 
     /** 读取 config.yaml 中当前已注入的自定义规则行（不含标记）。 */
     suspend fun appliedRuleLines(): List<String>
@@ -50,25 +52,30 @@ class RuleRepositoryImpl(
     override fun add(kind: RuleKind, value: String, target: String, noResolve: Boolean): Result<Unit> {
         val trimmed = value.trim()
         validate(kind, trimmed, target)?.let { return Result.failure(IllegalArgumentException(it)) }
-        store.add(store.newRule(kind, trimmed, target.trim(), noResolve))
-        return Result.success(Unit)
+        return store.add(store.newRule(kind, trimmed, target.trim(), noResolve)).map { Unit }
     }
 
     override fun update(rule: CustomRule): Result<Unit> {
         validate(rule.kind, rule.value.trim(), rule.target)?.let {
             return Result.failure(IllegalArgumentException(it))
         }
-        store.update(rule.copy(value = rule.value.trim(), target = rule.target.trim()))
-        return Result.success(Unit)
+        return store.update(rule.copy(value = rule.value.trim(), target = rule.target.trim()))
+            .map { Unit }
     }
 
-    override fun delete(id: String) {
-        store.delete(id)
+    override fun replaceAll(rules: List<CustomRule>): Result<Unit> {
+        rules.forEachIndexed { index, rule ->
+            validate(rule.kind, rule.value.trim(), rule.target.trim())?.let {
+                return Result.failure(IllegalArgumentException("第 ${index + 1} 条规则无效: $it"))
+            }
+        }
+        return store.replace(rules.map { it.copy(value = it.value.trim(), target = it.target.trim()) })
+            .map { Unit }
     }
 
-    override fun move(id: String, up: Boolean) {
-        store.move(id, up)
-    }
+    override fun delete(id: String): Result<Unit> = store.delete(id).map { Unit }
+
+    override fun move(id: String, up: Boolean): Result<Unit> = store.move(id, up).map { Unit }
 
     override suspend fun appliedRuleLines(): List<String> = snapshot.read()
 

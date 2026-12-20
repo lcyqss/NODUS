@@ -37,7 +37,7 @@ fun PolicySmallAction(text: String, error: Boolean = false, onClick: () -> Unit)
         else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .clickable(onClickLabel = text, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     )
 }

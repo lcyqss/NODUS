@@ -21,6 +21,9 @@ object AppConfig {
     /** 网关内 DNS 监听端口。 */
     const val DNS_PORT = 1053
 
+    /** UDP/QUIC TPROXY 监听端口，需与 config.yaml 的 tproxy-port 一致。 */
+    const val TPROXY_PORT = 7895
+
     /** 本机回环地址（API / 代理只监听本机）。 */
     const val LOOPBACK = "127.0.0.1"
 

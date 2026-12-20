@@ -33,6 +33,7 @@ class DomainPolicyViewModel : ViewModel() {
     private val settings = AppContainer.settings
     private val catalog = AppContainer.nodeCatalog
     private val tags = AppContainer.nodeTags
+    private val conditionTemplates = AppContainer.conditionTemplates
     private val configCoordinator = AppContainer.configCoordinator
 
     private val _state = MutableStateFlow(DomainPolicyUiState())
@@ -44,6 +45,11 @@ class DomainPolicyViewModel : ViewModel() {
                 _state.value = _state.value.copy(
                     policies = DomainPolicyCodec.decode(s.domainPolicies).sortedBy { it.order }
                 )
+            }
+        }
+        viewModelScope.launch {
+            conditionTemplates.templates.collect { list ->
+                _state.value = _state.value.copy(templates = list)
             }
         }
         refresh()
@@ -132,6 +138,21 @@ class DomainPolicyViewModel : ViewModel() {
             },
             onFailure = { "应用失败: ${it.message}" }
         )
+    }
+
+    fun saveTemplate(name: String, expr: TagExpr) {
+        viewModelScope.launch {
+            conditionTemplates.save(name, expr)
+                .onSuccess { _state.value = _state.value.copy(message = "模板已保存") }
+                .onFailure { _state.value = _state.value.copy(message = "模板保存失败: ${it.message}") }
+        }
+    }
+
+    fun deleteTemplate(id: String) {
+        viewModelScope.launch {
+            conditionTemplates.delete(id)
+            _state.value = _state.value.copy(message = "模板已删除")
+        }
     }
 
     fun clearMessage() {

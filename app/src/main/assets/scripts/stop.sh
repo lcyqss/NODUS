@@ -35,7 +35,15 @@ $IPT -w -t mangle -F MIHOMO_TPROXY4 2>/dev/null
 $IPT -w -t mangle -D PREROUTING -j MIHOMO_TPROXY4 2>/dev/null
 $IPT -w -t mangle -X MIHOMO_TPROXY4 2>/dev/null
 ip rule del fwmark 0x1/0x1 table 100 priority 9999 2>/dev/null
+ip rule del fwmark 0x800000/0x800000 table 100 priority 9999 2>/dev/null
 ip route del local default dev lo table 100 2>/dev/null
 
 killall mihomo 2>/dev/null
+i=0
+while pidof mihomo >/dev/null 2>&1 && [ "$i" -lt 20 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+pids=$(pidof mihomo)
+[ -n "$pids" ] && kill -9 $pids 2>/dev/null
 echo "$(date '+%F %T') gateway stopped" >> "$BASE/mihomo.log"

@@ -9,6 +9,7 @@ import com.mihomo.gateway.data.config.ConfigCoordinator
 import com.mihomo.gateway.data.policy.DevicePolicyRepository
 import com.mihomo.gateway.data.policy.PolicyBackupService
 import com.mihomo.gateway.data.policy.PolicyRuntime
+import com.mihomo.gateway.data.policy.ProxyCatalog
 import com.mihomo.gateway.data.tags.ConditionTemplateRepository
 import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.di.AppContainer
@@ -116,7 +117,7 @@ class DevicePolicyViewModel(
                 _message.value = "保存失败: ${saved.exceptionOrNull()?.message}"
             } else {
                 _message.value = applyPolicies().fold(
-                    { "已应用 " + policy.label.ifBlank { policy.mac } },
+                    { commit -> succeeded(commit, "已应用 " + policy.label.ifBlank { policy.mac }) },
                     { "应用失败: ${it.message}" }
                 )
                 _runtime.value = repo.runtime()
@@ -134,7 +135,7 @@ class DevicePolicyViewModel(
                 _message.value = "删除失败: ${deleted.exceptionOrNull()?.message}"
             } else {
                 _message.value = applyPolicies().fold(
-                    { "已删除设备策略" },
+                    { commit -> succeeded(commit, "已删除设备策略") },
                     { "应用失败: ${it.message}" }
                 )
                 _runtime.value = repo.runtime()
@@ -146,13 +147,19 @@ class DevicePolicyViewModel(
     private suspend fun applyPolicies(): Result<ConfigCommit> =
         configCoordinator.apply("设备策略")
 
+    private fun succeeded(commit: ConfigCommit, text: String): String = when (commit) {
+        is ConfigCommit.Applied ->
+            if (commit.reloaded) text else "$text（已写入配置，网关启动后生效）"
+        ConfigCommit.Unchanged -> text
+    }
+
     /** 重新解析设备 IP 并重新应用（设备离线/上线后手动刷新）。 */
     fun reapply() {
         viewModelScope.launch {
             _busy.value = true
             val applied = applyPolicies()
             _message.value = applied.fold(
-                { "设备策略已生效" },
+                { commit -> succeeded(commit, "设备策略已生效") },
                 { "应用失败: ${it.message}" }
             )
             if (applied.isSuccess) {
@@ -169,7 +176,7 @@ class DevicePolicyViewModel(
                 .onSuccess {
                     _tags.value = repo.tags()
                     _message.value = applyPolicies().fold(
-                        { "标签已保存，策略已重建" },
+                        { commit -> succeeded(commit, "标签已保存，策略已重建") },
                         { "标签已保存，但策略重建失败: ${it.message}" }
                     )
                 }
@@ -182,7 +189,7 @@ class DevicePolicyViewModel(
             tagRepo.delete(id)
             _tags.value = repo.tags()
             _message.value = applyPolicies().fold(
-                { "标签已删除，策略已重建" },
+                { commit -> succeeded(commit, "标签已删除，策略已重建") },
                 { "标签已删除，但策略重建失败: ${it.message}" }
             )
         }
@@ -194,7 +201,7 @@ class DevicePolicyViewModel(
                 .onSuccess {
                     _tags.value = repo.tags()
                     _message.value = applyPolicies().fold(
-                        { "已恢复默认地区标签，策略已重建" },
+                        { commit -> succeeded(commit, "已恢复默认地区标签，策略已重建") },
                         { "已恢复标签，但策略重建失败: ${it.message}" }
                     )
                 }
@@ -202,12 +209,17 @@ class DevicePolicyViewModel(
         }
     }
 
-    /** 条件命中的节点数，用于 UI 预览。 */
+    /** 条件命中的节点数，用于 UI 预览（与运行期一致，排除信息伪节点）。 */
     fun matchCount(expr: TagExpr?): Int =
-        _nodes.value.count { node -> tagRepo.matches(_tags.value, expr, node) }
+        _nodes.value.count { node ->
+            !ProxyCatalog.isInfoNode(node.name) && tagRepo.matches(_tags.value, expr, node)
+        }
 
     fun countTag(tag: NodeTag): Int =
-        _nodes.value.count { node -> tagRepo.matches(_tags.value, TagExpr.Ref(tag.id), node) }
+        _nodes.value.count { node ->
+            !ProxyCatalog.isInfoNode(node.name) &&
+                tagRepo.matches(_tags.value, TagExpr.Ref(tag.id), node)
+        }
 
     fun saveTemplate(name: String, expr: TagExpr) {
         viewModelScope.launch {
@@ -250,10 +262,16 @@ class DevicePolicyViewModel(
             _backupMessage.value = if (merge) "正在合并导入…" else "正在覆盖导入…"
             backupService.import(raw, merge)
                 .onSuccess { summary ->
-                    _backupMessage.value =
-                        "已导入 ${summary.policies} 条策略、${summary.tags} 个标签、${summary.templates} 个模板"
                     refresh()
-                    applyPolicies()
+                    val applied = applyPolicies()
+                    _backupMessage.value = applied.fold(
+                        onSuccess = {
+                            "已导入 ${summary.policies} 条策略、${summary.tags} 个标签、${summary.templates} 个模板"
+                        },
+                        onFailure = {
+                            "已导入 ${summary.policies} 条策略，但应用失败: ${it.message}"
+                        }
+                    )
                 }
                 .onFailure { _backupMessage.value = "导入失败: ${it.message}" }
             _busy.value = false
@@ -261,5 +279,7 @@ class DevicePolicyViewModel(
     }
 
     fun matchNodes(expr: TagExpr?): List<NodeInfo> =
-        _nodes.value.filter { node -> tagRepo.matches(_tags.value, expr, node) }
+        _nodes.value.filter { node ->
+            !ProxyCatalog.isInfoNode(node.name) && tagRepo.matches(_tags.value, expr, node)
+        }
 }

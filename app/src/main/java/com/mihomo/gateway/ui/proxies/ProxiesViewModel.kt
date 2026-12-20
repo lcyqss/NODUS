@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import com.mihomo.gateway.model.ProxyNames
 import com.mihomo.gateway.model.ProxyNode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -33,7 +35,8 @@ data class ProxiesUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val groups: List<ProxyGroupUi> = emptyList(),
-    val selectedGroup: String? = null
+    val selectedGroup: String? = null,
+    val message: String? = null
 )
 
 class ProxiesViewModel(
@@ -113,7 +116,8 @@ class ProxiesViewModel(
                         loading = false,
                         error = null,
                         groups = groups,
-                        selectedGroup = selected
+                        selectedGroup = selected,
+                        message = _state.value.message
                     )
                 }
                 .onFailure {
@@ -124,13 +128,19 @@ class ProxiesViewModel(
         }
     }
 
+    fun clearMessage() {
+        _state.update { it.copy(message = null) }
+    }
+
     fun selectGroup(name: String) {
         _state.update { it.copy(selectedGroup = name) }
     }
 
     fun selectNode(group: String, node: String) {
         viewModelScope.launch {
-            api.select(group, node).onSuccess { load() }
+            api.select(group, node).onSuccess { load() }.onFailure { error ->
+                _state.update { it.copy(message = "切换节点失败: ${error.message}") }
+            }
         }
     }
 
@@ -141,21 +151,49 @@ class ProxiesViewModel(
     fun testGroup(group: ProxyGroupUi) {
         testJob?.cancel()
         val nodes = group.members.filter { !it.isGroup }
-        if (nodes.isEmpty()) return
+        if (nodes.isEmpty()) {
+            _testing.value = emptySet()
+            return
+        }
         _testing.value = nodes.map { it.name }.toSet()
         testJob = viewModelScope.launch {
-            val result = api.groupDelay(group.name)
-            result.onSuccess { delays ->
-                val ok = delays.filterValues { it > 0 }
-                val bad = delays.filterValues { it <= 0 }.keys
-                _delays.update { it + ok }
-                _failed.update { current -> (current - ok.keys) + bad }
-            }.onFailure {
-                testOneByOne(nodes)
+            try {
+                val result = api.groupDelay(group.name)
+                result.onSuccess { delays ->
+                    val ok = delays.filterValues { it > 0 }
+                    val bad = delays.filterValues { it <= 0 }.keys
+                    _delays.update { it + ok }
+                    _failed.update { current -> (current - ok.keys) + bad }
+                }.onFailure {
+                    testOneByOne(nodes)
+                }
+                if (isActive) {
+                    _testing.value = emptySet()
+                    // 测速后 URLTest 组可能已选出新节点，静默刷新让「当前节点」跟上
+                    refreshQuietly()
+                }
+            } catch (e: CancellationException) {
+                throw e
             }
-            _testing.value = emptySet()
-            // 测速后 URLTest 组可能已选出新节点，静默刷新让「当前节点」跟上
-            refreshQuietly()
+        }
+    }
+
+    fun testNode(node: ProxyNode) {
+        if (node.isGroup || node.name.isBlank()) return
+        viewModelScope.launch {
+            _testing.update { it + node.name }
+            val result = api.delay(node.name)
+            result.onSuccess { delayMs ->
+                if (delayMs > 0) {
+                    _delays.update { it + (node.name to delayMs) }
+                    _failed.update { it - node.name }
+                } else {
+                    _failed.update { it + node.name }
+                }
+            }.onFailure {
+                _failed.update { it + node.name }
+            }
+            _testing.update { it - node.name }
         }
     }
 

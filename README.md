@@ -159,7 +159,15 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
 
 # 3. Release（需要 keystore/keystore.properties）
 .\gradlew.bat :app:assembleRelease
+
+# 4. UI 截图 / Golden 测试（Paparazzi，JVM 运行，无需模拟器）
+.\gradlew.bat :app:verifyPaparazziDebug   # 校验基准图
+.\gradlew.bat :app:recordPaparazziDebug   # 更新基准图（app/src/test/snapshots/images）
 ```
+
+Paparazzi 需要本机安装 Android SDK Platform 35（`ANDROID_HOME` 或 `local.properties` 中的 `sdk.dir`）。
+UI 截图测试覆盖首页组件卡片、设置分区、策略卡片的浅色/深色主题，基准图位于
+`app/src/test/snapshots/images/`。
 
 Release 产物：
 
