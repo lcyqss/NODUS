@@ -1,6 +1,6 @@
 # 下载 mihomo 内核二进制到 app assets（不提交到 git）
 param(
-    [string]$Version = "v1.19.34"
+    [string]$Version = "v1.19.35"
 )
 
 $ErrorActionPreference = "Stop"
