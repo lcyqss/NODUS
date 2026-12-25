@@ -4,7 +4,11 @@ import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.store.RuleSnapshotStore
 import com.mihomo.gateway.data.store.RuleStore
 import com.mihomo.gateway.model.CustomRule
+import com.mihomo.gateway.model.RuleInfo
 import com.mihomo.gateway.model.RuleKind
+import com.mihomo.gateway.model.displayRuleType
+import com.mihomo.gateway.model.ruleMatchKey
+import com.mihomo.gateway.model.validateRuleInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +38,9 @@ interface RuleRepository {
     /** 与订阅自带规则重复（同类型同内容）的规则 key 集合。 */
     suspend fun conflicts(): Set<String>
 
+    /** 与订阅规则重复的规则 key → 匹配到的订阅规则描述。 */
+    suspend fun conflictDetails(): Map<String, String> = emptyMap()
+
     /** 由统一 ConfigCoordinator 写入后，同步「已应用」快照。 */
     fun markApplied()
 }
@@ -51,12 +58,12 @@ class RuleRepositoryImpl(
 
     override fun add(kind: RuleKind, value: String, target: String, noResolve: Boolean): Result<Unit> {
         val trimmed = value.trim()
-        validate(kind, trimmed, target)?.let { return Result.failure(IllegalArgumentException(it)) }
+        validateRuleInput(kind, trimmed, target)?.let { return Result.failure(IllegalArgumentException(it)) }
         return store.add(store.newRule(kind, trimmed, target.trim(), noResolve)).map { Unit }
     }
 
     override fun update(rule: CustomRule): Result<Unit> {
-        validate(rule.kind, rule.value.trim(), rule.target)?.let {
+        validateRuleInput(rule.kind, rule.value.trim(), rule.target)?.let {
             return Result.failure(IllegalArgumentException(it))
         }
         return store.update(rule.copy(value = rule.value.trim(), target = rule.target.trim()))
@@ -65,7 +72,7 @@ class RuleRepositoryImpl(
 
     override fun replaceAll(rules: List<CustomRule>): Result<Unit> {
         rules.forEachIndexed { index, rule ->
-            validate(rule.kind, rule.value.trim(), rule.target.trim())?.let {
+            validateRuleInput(rule.kind, rule.value.trim(), rule.target.trim())?.let {
                 return Result.failure(IllegalArgumentException("第 ${index + 1} 条规则无效: $it"))
             }
         }
@@ -86,33 +93,40 @@ class RuleRepositoryImpl(
         )
     }
 
-    override suspend fun conflicts(): Set<String> {
-        val builtIn = api.rules().getOrNull().orEmpty()
-            .map { it.type.uppercase() + "|" + it.payload }
-            .toSet()
-        return store.rules.value
-            .map { it.key().uppercase() }
-            .filter { builtIn.contains(it) }
-            .toSet()
-    }
+    override suspend fun conflictDetails(): Map<String, String> =
+        computeRuleConflicts(
+            finalRules = api.rules().getOrNull().orEmpty(),
+            appliedRuleLines = snapshot.read(),
+            customRules = store.rules.value
+        )
 
-    private fun validate(kind: RuleKind, value: String, target: String): String? {
-        if (value.isBlank()) return "内容不能为空"
-        if (target.isBlank()) return "目标策略不能为空"
-        return when (kind) {
-            RuleKind.IP_CIDR, RuleKind.SRC_IP_CIDR ->
-                if (!value.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}/\\d{1,2}$"))) {
-                    "IPv4 网段格式不正确"
-                } else {
-                    null
-                }
-            RuleKind.IP_CIDR6 ->
-                if (!value.contains(":") || !value.contains("/")) "IPv6 网段格式不正确" else null
-            RuleKind.DOMAIN, RuleKind.DOMAIN_SUFFIX ->
-                if (value.contains(" ")) "域名不能包含空格" else null
-            else -> null
+    override suspend fun conflicts(): Set<String> = conflictDetails().keys
+
+}
+
+/**
+ * 计算自定义规则与订阅/域名策略规则的重复项：
+ * 最终规则包含已应用自定义规则本身，先按已应用快照逐条扣除，剩余匹配才来自订阅或域名策略。
+ */
+internal fun computeRuleConflicts(
+    finalRules: List<RuleInfo>,
+    appliedRuleLines: List<String>,
+    customRules: List<CustomRule>
+): Map<String, String> {
+    val remaining = finalRules.toMutableList()
+    appliedRuleLines.forEach { line ->
+        val parts = line.split(',', limit = 3)
+        if (parts.size >= 2) {
+            val key = ruleMatchKey(parts[0], parts[1])
+            val index = remaining.indexOfFirst { ruleMatchKey(it.type, it.payload) == key }
+            if (index >= 0) remaining.removeAt(index)
         }
     }
-
+    return customRules.mapNotNull { rule ->
+        val key = rule.key()
+        val matched = remaining.firstOrNull { ruleMatchKey(it.type, it.payload) == key }
+            ?: return@mapNotNull null
+        key to "${displayRuleType(matched.type)},${matched.payload} → ${matched.proxy}"
+    }.toMap()
 }
 

@@ -59,6 +59,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mihomo.gateway.core.HealthLevel
+import com.mihomo.gateway.core.healthLevel
 import com.mihomo.gateway.ui.components.KeyValueRow
 import com.mihomo.gateway.ui.components.Metric
 import com.mihomo.gateway.ui.components.PullRefreshBox
@@ -67,11 +69,19 @@ import com.mihomo.gateway.ui.components.TrafficChart
 import com.mihomo.gateway.ui.components.batteryOptimizationIgnored
 import com.mihomo.gateway.ui.components.notificationsEnabled
 import com.mihomo.gateway.ui.icons.GwIcon
+import com.mihomo.gateway.ui.overview.OverviewIssue
+import com.mihomo.gateway.ui.overview.OverviewIssueTarget
+import com.mihomo.gateway.ui.theme.warningColor
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @Composable
-fun OverviewScreen(vm: OverviewViewModel = viewModel(), onOpenNodes: () -> Unit = {}, onOpenSettings: () -> Unit = {}) {
+fun OverviewScreen(
+    vm: OverviewViewModel = viewModel(),
+    onOpenNodes: () -> Unit = {},
+    onOpenRules: () -> Unit = {},
+    onOpenSettings: () -> Unit = {}
+) {
     val state by vm.state.collectAsState()
     val traffic by vm.traffic.collectAsState()
     val upHistory by vm.upHistory.collectAsState()
@@ -83,6 +93,7 @@ fun OverviewScreen(vm: OverviewViewModel = viewModel(), onOpenNodes: () -> Unit 
     val runtimeMode by vm.runtimeMode.collectAsState()
     val modeBusy by vm.modeBusy.collectAsState()
     val overviewMessage by vm.message.collectAsState()
+    val issues by vm.issues.collectAsState()
     val appSettings by vm.appSettings.collectAsState()
     val appUpdate by vm.appUpdate.collectAsState()
     val today by vm.today.collectAsState()
@@ -122,15 +133,22 @@ fun OverviewScreen(vm: OverviewViewModel = viewModel(), onOpenNodes: () -> Unit 
         }
     }
 
-    val healthText = when {
-        appSettings.lastHealthAt <= 0L -> "未检查"
-        appSettings.lastHealthOk -> "正常"
-        else -> "异常"
+    val persistedHealthLevel = healthLevel(
+        appSettings.lastHealthAt,
+        appSettings.lastHealthOk,
+        appSettings.lastHealthHasGateway
+    )
+    val healthText = when (persistedHealthLevel) {
+        HealthLevel.UNKNOWN -> "未检查"
+        HealthLevel.NOT_READY -> "未就绪"
+        HealthLevel.OK -> "正常"
+        HealthLevel.ERROR -> "异常"
     }
-    val healthColor = when {
-        appSettings.lastHealthAt <= 0L -> Color.White.copy(alpha = 0.62f)
-        appSettings.lastHealthOk -> Color(0xFF86EFAC)
-        else -> Color(0xFFFCA5A5)
+    val healthColor = when (persistedHealthLevel) {
+        HealthLevel.UNKNOWN -> Color.White.copy(alpha = 0.62f)
+        HealthLevel.NOT_READY -> Color(0xFFFCD34D)
+        HealthLevel.OK -> Color(0xFF86EFAC)
+        HealthLevel.ERROR -> Color(0xFFFCA5A5)
     }
     val heroColors = if (state.running) {
         listOf(Color(0xFF4338CA), Color(0xFF0F766E))
@@ -314,6 +332,38 @@ fun OverviewScreen(vm: OverviewViewModel = viewModel(), onOpenNodes: () -> Unit 
             }
         }
 
+        if (appSettings.lastHealthAt > 0L && !appSettings.lastHealthHasGateway) {
+            val warn = warningColor()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(warn.copy(alpha = 0.10f))
+                    .border(1.dp, warn.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                    .clickable(onClick = onOpenSettings)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "网关未就绪",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        "未检测到 Wi‑Fi / 热点网关接口；开启热点后会自动重新应用规则",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    "设置",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = warn
+                )
+            }
+        }
+
         if (!notificationsGranted || !batteryIgnored) {
             val issues = buildList {
                 if (!notificationsGranted) add("通知权限未开启")
@@ -350,6 +400,52 @@ fun OverviewScreen(vm: OverviewViewModel = viewModel(), onOpenNodes: () -> Unit 
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
+            }
+        }
+
+        if (issues.isNotEmpty()) {
+            val warn = warningColor()
+            SectionCard(title = "问题中心") {
+                issues.forEachIndexed { index, issue ->
+                    if (index > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                when (issue.target) {
+                                    OverviewIssueTarget.NODES -> onOpenNodes()
+                                    OverviewIssueTarget.RULES -> onOpenRules()
+                                    OverviewIssueTarget.SETTINGS -> onOpenSettings()
+                                }
+                            }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                issue.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = warn
+                            )
+                            Text(
+                                issue.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "查看",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
         }
 

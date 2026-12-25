@@ -11,7 +11,7 @@
 network=udp
 source=fd00:1234::...
 destination=2404:6800:...
-chain=日本高速01, 良心云
+chain=日本 01, 示例订阅
 `
 
 说明 UDP TPROXY 已把 QUIC 接入 mihomo，并由节点转发。

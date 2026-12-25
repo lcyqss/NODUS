@@ -3,7 +3,9 @@ package com.mihomo.gateway.ui.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -22,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.core.HealthReport
 import com.mihomo.gateway.data.repo.CoreUpdateInfo
+import com.mihomo.gateway.data.store.HealthHistoryRecord
 import com.mihomo.gateway.data.store.UpdateHistoryRecord
 import com.mihomo.gateway.model.AppSettings
 
@@ -106,37 +109,80 @@ internal fun RestoreConfigDialog(
 internal fun HealthDialog(
     health: HealthReport?,
     ipv6Gateway: Boolean,
+    history: List<HealthHistoryRecord> = emptyList(),
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("运行健康") },
         text = {
-            Text(
-                if (health == null) {
-                    "尚未检查"
-                } else {
-                    buildString {
-                        appendLine("DNS 1053：${if (health.dns) "正常" else "异常"}")
-                        appendLine("网关端口：${if (health.ports) "正常" else "异常"}")
-                        appendLine("代理 204：${if (health.proxy) "正常" else "异常"}")
-                        appendLine("TPROXY：${if (health.tproxy) "正常" else "异常"}")
-                        appendLine(
-                            "IPv6 代理：" + when {
-                                !ipv6Gateway -> "未启用"
-                                health.ipv6 -> "正常"
-                                else -> "异常"
+            Column(
+                Modifier
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    if (health == null) {
+                        "尚未检查"
+                    } else {
+                        buildString {
+                            if (!health.hasGateway) {
+                                appendLine("网关接口：未检测到（请开启 Wi‑Fi / 热点）")
+                            }
+                            appendLine("DNS 1053：${if (health.dns) "正常" else "异常"}")
+                            appendLine("网关端口：${if (health.ports) "正常" else "异常"}")
+                            appendLine("代理 204：${if (health.proxy) "正常" else "异常"}")
+                            appendLine(
+                                "TPROXY：" + when {
+                                    !health.hasGateway && health.ok -> "跳过（无网关接口）"
+                                    health.tproxy -> "正常"
+                                    else -> "异常"
+                                }
+                            )
+                            appendLine(
+                                "IPv6 代理：" + when {
+                                    !ipv6Gateway -> "未启用"
+                                    health.ipv6 -> "正常"
+                                    else -> "异常"
+                                }
+                            )
+                            if (health.clientIpv6.isNotBlank()) {
+                                appendLine("客户端 IPv6（普通设备）：${health.clientIpv6}")
+                            }
+                            appendLine("DNS 域名：${if (health.dnsDomains) "正常" else "异常"}")
+                            appendLine("规则加载：${if (health.rules) "正常" else "异常"}")
+                            append(health.detail)
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (history.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "最近检查记录",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    history.take(8).forEach { record ->
+                        val state = when {
+                            !record.ok -> "异常"
+                            !record.hasGateway -> "未就绪"
+                            else -> "正常"
+                        }
+                        Text(
+                            "${formatGeoTime(record.time)} · $state" +
+                                if (record.detail.isNotBlank()) " · ${record.detail}" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when {
+                                !record.ok -> MaterialTheme.colorScheme.error
+                                !record.hasGateway -> MaterialTheme.colorScheme.tertiary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
-                        if (health.clientIpv6.isNotBlank()) {
-                            appendLine("客户端 IPv6（普通设备）：${health.clientIpv6}")
-                        }
-                        appendLine("DNS 域名：${if (health.dnsDomains) "正常" else "异常"}")
-                        appendLine("规则加载：${if (health.rules) "正常" else "异常"}")
-                        append(health.detail)
                     }
                 }
-            )
+            }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("关闭") }
@@ -342,6 +388,13 @@ internal fun HelpDialog(onDismiss: () -> Unit) {
                         appendLine("· 首页运行模式：规则 / 全局 / 直连。")
                         appendLine("· 自定义规则优先于订阅规则；修改后需点「应用」。")
                         appendLine("· 设备策略按 MAC 独立生效；域名策略仅对普通设备生效。")
+                        appendLine("· 删除当前模板订阅时优先切换到标记为「默认备用」的订阅。")
+                        appendLine()
+                        appendLine("本机应用与代理")
+                        appendLine("· 手机浏览器、本机 IPTV 服务等本机流量默认不经过 NODUS。")
+                        appendLine("· 如需让支持代理的本机应用走 NODUS：在应用内设置 HTTP/SOCKS 代理为 127.0.0.1:7890。")
+                        appendLine("· 不要自行做全局 OUTPUT 重定向，以免影响系统服务与本地回环。")
+                        appendLine("· 电脑连接手机热点时可按设备设为直连：连接页展开连接 → 设为直连设备。")
                         appendLine()
                         appendLine("排障")
                         appendLine("· 设置 → 诊断 → 运行健康：检查 DNS、端口、代理与规则。")

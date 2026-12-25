@@ -23,13 +23,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,6 +47,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mihomo.gateway.core.HealthLevel
+import com.mihomo.gateway.core.healthLevel
+import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.IpMode
 import com.mihomo.gateway.ui.components.BottomMessage
 import com.mihomo.gateway.ui.components.SearchBar
@@ -62,6 +68,14 @@ fun SettingsScreen(
     components: ComponentUpdateViewModel = viewModel()
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
+    val popTick by AppContainer.navigator.popToRootTick.collectAsState()
+    var handledPopTick by rememberSaveable { mutableIntStateOf(popTick) }
+    LaunchedEffect(popTick) {
+        if (popTick != handledPopTick) {
+            handledPopTick = popTick
+            page = SettingsPage.MAIN
+        }
+    }
 
     BackHandler(enabled = page != SettingsPage.MAIN) { page = SettingsPage.MAIN }
 
@@ -106,6 +120,18 @@ private fun SettingsMain(
     val gatewayIface by vm.gatewayIface.collectAsState()
     val availableIfaces by vm.availableIfaces.collectAsState()
     val history by vm.history.collectAsState()
+    val healthHistory by vm.healthHistory.collectAsState()
+    val missingRestored by vm.missingRestored.collectAsState()
+    val healthStatus = when (health?.healthLevel() ?: healthLevel(
+        settings.lastHealthAt,
+        settings.lastHealthOk,
+        settings.lastHealthHasGateway
+    )) {
+        HealthLevel.UNKNOWN -> "未检查"
+        HealthLevel.NOT_READY -> "未就绪"
+        HealthLevel.OK -> "正常"
+        HealthLevel.ERROR -> "异常"
+    }
 
     LaunchedEffect(Unit) {
         vm.refreshIpv6Capability()
@@ -130,6 +156,7 @@ private fun SettingsMain(
     var showHelp by remember { mutableStateOf(false) }
     var notificationsGranted by remember { mutableStateOf(notificationsEnabled(context)) }
     var batteryIgnored by remember { mutableStateOf(batteryOptimizationIgnored(context)) }
+    var pendingBackupAction by remember { mutableStateOf<String?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -180,19 +207,21 @@ private fun SettingsMain(
         }.getOrNull() ?: "-"
     }
 
-    val shareBackup: () -> Unit = {
+    val performShareBackup: () -> Unit = {
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, vm.buildBackup())
         }
         context.startActivity(Intent.createChooser(send, "备份配置"))
     }
-    val exportBackupFile: () -> Unit = {
+    val performExportBackup: () -> Unit = {
         val date = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.getDefault())
             .format(java.util.Date())
         runCatching { exportBackupLauncher.launch("NODUS-backup-$date.json") }
             .onFailure { vm.showMessage("导出失败: ${it.message}") }
     }
+    val shareBackup: () -> Unit = { pendingBackupAction = "share" }
+    val exportBackupFile: () -> Unit = { pendingBackupAction = "file" }
     val importBackupFile: () -> Unit = {
         runCatching { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
             .onFailure { vm.showMessage("读取失败: ${it.message}") }
@@ -293,7 +322,11 @@ private fun SettingsMain(
         SettingsSearchEntry("从文件恢复", "选择备份 JSON 文件并导入", "恢复 导入 文件 restore", importBackupFile),
         SettingsSearchEntry("日志", "实时输出 / 搜索 / 导出", "日志 log 排障", onLogs),
         SettingsSearchEntry("内核 / DNS / 规则快照", "root 命令与内核状态", "诊断 快照 diagnostics", onDiagnostics),
-        SettingsSearchEntry("运行健康", "检查 DNS、端口、代理与规则", "健康 health 检查 诊断", { showHealth = true; vm.refreshHealth() }),
+        SettingsSearchEntry("运行健康", "检查 DNS、端口、代理与规则", "健康 health 检查 诊断", {
+            showHealth = true
+            vm.refreshHealth()
+            vm.refreshHealthHistory()
+        }),
         SettingsSearchEntry("检查应用更新", "从 GitHub Releases 检查新版本", "应用 app 更新 version", { showAppUpdate = true })
     )
     val trimmedQuery = query.trim()
@@ -434,11 +467,14 @@ private fun SettingsMain(
 
         DiagnosticsSection(
             health = health,
+            healthStatus = healthStatus,
+            healthDetail = health?.detail ?: settings.lastHealthDetail,
             onLogs = onLogs,
             onDiagnostics = onDiagnostics,
             onHealth = {
                 showHealth = true
                 vm.refreshHealth()
+                vm.refreshHealthHistory()
             }
         )
 
@@ -533,10 +569,60 @@ private fun SettingsMain(
         )
     }
 
+    if (missingRestored.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissMissingRestored() },
+            title = { Text("部分订阅缺少缓存") },
+            text = {
+                Text(
+                    buildString {
+                        append("恢复备份后发现以下订阅没有本地缓存：\n\n")
+                        append(missingRestored.take(8).joinToString("\n") { "· $it" })
+                        if (missingRestored.size > 8) {
+                            append("\n… 另有 ${missingRestored.size - 8} 个")
+                        }
+                        append("\n\n是否立即重新下载这些订阅的缓存与 Provider 节点？")
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.redownloadMissingRestored() }, enabled = !busy) {
+                    Text(if (busy) "下载中…" else "立即下载")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissMissingRestored() }) { Text("稍后") }
+            }
+        )
+    }
+
+    pendingBackupAction?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingBackupAction = null },
+            title = { Text("备份包含敏感信息") },
+            text = {
+                Text(
+                    "备份 JSON 为明文，包含订阅链接（可能含 token）、设备 MAC / 局域网 IP、" +
+                        "设备与域名策略以及应用设置。\n\n请仅分享或保存到可信位置，避免公开上传。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingBackupAction = null
+                    if (action == "share") performShareBackup() else performExportBackup()
+                }) { Text(if (action == "share") "继续分享" else "继续导出") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBackupAction = null }) { Text("取消") }
+            }
+        )
+    }
+
     if (showHealth) {
         HealthDialog(
             health = health,
             ipv6Gateway = settings.ipv6Gateway,
+            history = healthHistory,
             onDismiss = { showHealth = false }
         )
     }

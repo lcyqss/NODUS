@@ -4,6 +4,10 @@ import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeInfo
 import com.mihomo.gateway.data.config.DomainContribution
+import com.mihomo.gateway.data.store.BranchIds
+import com.mihomo.gateway.data.store.BranchNode
+import com.mihomo.gateway.data.store.BranchSnapshot
+import com.mihomo.gateway.data.store.BranchSnapshotStore
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.model.DomainPolicy
@@ -74,7 +78,8 @@ class DomainPolicyRepository(
     private val catalog: NodeCatalogRepository,
     private val tagRepository: NodeTagRepository,
     private val api: MihomoApi,
-    private val selectorEvaluator: SelectorEvaluator
+    private val selectorEvaluator: SelectorEvaluator,
+    private val branchStore: BranchSnapshotStore
 ) : DomainPolicyApplier {
 
     suspend fun policies(): List<DomainPolicy> =
@@ -101,6 +106,7 @@ class DomainPolicyRepository(
         val next = current.filterNot { it.id == id }
             .mapIndexed { index, item -> item.copy(order = index) }
         settings.update { it.copy(domainPolicies = DomainPolicyCodec.encode(next)) }
+        branchStore.remove(BranchIds.domain(id))
         Result.success("已保存")
     }
 
@@ -128,10 +134,11 @@ class DomainPolicyRepository(
         try {
             val policies = policies().filter { it.enabled && it.mode == DomainTargetMode.SELECTOR && it.maxDelayMs > 0 }
             if (policies.isEmpty()) return@withContext Result.success(0)
-            val allNodes = catalog.nodes()
+            val pool = catalog.snapshot()
+            val allNodes = pool.nodes
             val allTags = tagRepository.allTags(allNodes)
             val targets = policies.mapNotNull { policy ->
-                val resolved = resolveTarget(policy, allNodes, allTags) ?: return@mapNotNull null
+                val resolved = resolveTarget(policy, allNodes, allTags, pool) ?: return@mapNotNull null
                 if (resolved.primaryNodes.isEmpty() || resolved.fallbackNodes.isEmpty()) return@mapNotNull null
                 SelectorTarget(
                     key = "dom:" + policy.id,
@@ -156,9 +163,10 @@ class DomainPolicyRepository(
         try {
             val policies = policies().filter { it.enabled }
             // 节点/标签读取失败必须中止应用，不能当成空结果把域名策略静默清空
-            val allNodes = catalog.nodes()
+            val pool = catalog.snapshot()
+            val allNodes = pool.nodes
             val allTags = tagRepository.allTags(allNodes)
-            val resolved = policies.mapNotNull { resolveTarget(it, allNodes, allTags) }
+            val resolved = policies.mapNotNull { resolveTarget(it, allNodes, allTags, pool) }
             Result.success(DomainPolicyCompiler.compile(resolved))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -169,7 +177,8 @@ class DomainPolicyRepository(
     private fun resolveTarget(
         policy: DomainPolicy,
         allNodes: List<NodeInfo>,
-        allTags: List<NodeTag>
+        allTags: List<NodeTag>,
+        pool: com.mihomo.gateway.data.catalog.NodePoolSnapshot
     ): ResolvedDomainTarget? {
         if (policy.patterns.none { it.value.isNotBlank() }) return null
         return when (policy.mode) {
@@ -179,22 +188,93 @@ class DomainPolicyRepository(
                 else ResolvedDomainTarget(policy, name)
             }
             DomainTargetMode.SELECTOR -> {
+                val signature = branchSignature(policy)
+                val branchId = BranchIds.domain(policy.id)
+                val existing = branchStore.get(branchId)
+                if (existing != null && existing.signature == signature) {
+                    return ResolvedDomainTarget(
+                        policy,
+                        policy.groupName,
+                        existing.primary.map { it.toNodeInfo().name },
+                        existing.fallback.map { it.toNodeInfo().name }
+                    )
+                }
                 val primary = allNodes.filter { tagRepository.matches(allTags, policy.primary.expr, it) }
                 // 回落条件为空 = 不启用回落
                 val fallback = if (policy.fallback.expr == null) emptyList() else
                     allNodes.filter { tagRepository.matches(allTags, policy.fallback.expr, it) }
-                val primaryNames = primary.map { it.name }
+                val primaryNodes = primary.map { it.name }
                     .filter { it.isNotBlank() }
                     .filterNot { ProxyCatalog.isInfoNode(it) }
                     .distinct()
-                val fallbackNames = fallback.map { it.name }
+                val fallbackNodes = fallback.map { it.name }
                     .filter { it.isNotBlank() }
                     .filterNot { ProxyCatalog.isInfoNode(it) }
                     .distinct()
-                if (primaryNames.isEmpty() && fallbackNames.isEmpty()) return null
-                ResolvedDomainTarget(policy, policy.groupName, primaryNames, fallbackNames)
+                if (primaryNodes.isEmpty() && fallbackNodes.isEmpty()) return null
+                if (allNodes.isNotEmpty()) {
+                    branchStore.save(
+                        BranchSnapshot(
+                            branchId = branchId,
+                            signature = signature,
+                            poolRevision = pool.revision,
+                            primary = primary.map { it.toBranchNode(pool.definitions) },
+                            fallback = fallback.map { it.toBranchNode(pool.definitions) },
+                            updatedAt = System.currentTimeMillis(),
+                            lastRefreshAt = existing?.lastRefreshAt ?: 0L
+                        )
+                    )
+                }
+                ResolvedDomainTarget(policy, policy.groupName, primaryNodes, fallbackNodes)
             }
         }
+    }
+
+    private fun branchSignature(policy: DomainPolicy): String =
+        "${policy.mode}|${policy.primary}|${policy.fallback}|${policy.maxDelayMs}|${policy.enabled}"
+
+    private fun NodeInfo.toBranchNode(definitions: Map<String, Map<String, Any?>>): BranchNode =
+        BranchNode(
+            key = key,
+            alias = name,
+            type = type,
+            sourceName = sourceName,
+            subscriptionId = subscriptionId,
+            subscriptionName = subscriptionName,
+            displayName = displayName,
+            definition = definitions[name]
+        )
+
+    /** 只刷新指定域名策略的枝干节点快照，不影响其他策略。 */
+    suspend fun refreshBranchSnapshot(policyId: String): Result<Int> = withContext(Dispatchers.IO) {
+        val policy = policies().firstOrNull { it.id == policyId }
+            ?: return@withContext Result.failure(IllegalStateException("策略不存在"))
+        if (policy.mode != DomainTargetMode.SELECTOR) return@withContext Result.success(0)
+        val pool = catalog.snapshot()
+        val allNodes = pool.nodes
+        val allTags = tagRepository.allTags(allNodes)
+        val primary = allNodes.filter { tagRepository.matches(allTags, policy.primary.expr, it) }
+        val fallback = if (policy.fallback.expr == null) emptyList() else
+            allNodes.filter { tagRepository.matches(allTags, policy.fallback.expr, it) }
+        val now = System.currentTimeMillis()
+        if (allNodes.isNotEmpty()) {
+            branchStore.save(
+                BranchSnapshot(
+                    branchId = BranchIds.domain(policyId),
+                    signature = branchSignature(policy),
+                    poolRevision = pool.revision,
+                    primary = primary.map { it.toBranchNode(pool.definitions) },
+                    fallback = fallback.map { it.toBranchNode(pool.definitions) },
+                    updatedAt = now,
+                    lastRefreshAt = now,
+                    cooldownUntil = 0L,
+                    consecutiveFailures = 0,
+                    refreshAttempts = 0,
+                    lastError = ""
+                )
+            )
+        }
+        Result.success(primary.size + fallback.size)
     }
 
     suspend fun existingTargets(): List<String> = withContext(Dispatchers.IO) {

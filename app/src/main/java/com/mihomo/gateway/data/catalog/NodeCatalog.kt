@@ -2,22 +2,39 @@ package com.mihomo.gateway.data.catalog
 
 import android.content.Context
 import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.policy.ProxyCatalog
 import com.mihomo.gateway.data.store.SettingsStore
+import com.mihomo.gateway.model.ProviderInfo
 import com.mihomo.gateway.model.ProxyNames
+import com.mihomo.gateway.model.ProxyNode
+import com.mihomo.gateway.model.SubscriptionCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import org.yaml.snakeyaml.Yaml
-import org.yaml.snakeyaml.constructor.SafeConstructor
 import java.io.File
+import java.security.MessageDigest
 
-/** 订阅里的一个节点（只读元数据）。 */
+/** 节点池中的一个节点；name 是编入 mihomo 配置的唯一代理名。 */
 data class NodeInfo(
     val name: String,
-    val type: String
+    val type: String,
+    /** 稳定身份：订阅 id + 原始节点名；旧调用方默认退化为 name。 */
+    val key: String = name,
+    val subscriptionId: String = "",
+    val sourceName: String = name,
+    val subscriptionName: String = "",
+    val displayName: String = sourceName,
+    val fromProvider: Boolean = false
 )
 
-/** 当前在线/曾出现过的客户端设备。 */
+data class NodePoolSnapshot(
+    val revision: String = "",
+    val templateSubscriptionId: String = "",
+    val nodes: List<NodeInfo> = emptyList(),
+    /** 需要注入配置的节点定义，key 为内部代理名。 */
+    val definitions: Map<String, Map<String, Any?>> = emptyMap()
+)
+
 data class DeviceTarget(
     val ip: String,
     val mac: String,
@@ -32,8 +49,14 @@ data class DeviceTarget(
 }
 
 interface NodeCatalogRepository {
-    /** 当前生效订阅里的节点（来自缓存 YAML），没有订阅时为空。 */
-    suspend fun nodes(): List<NodeInfo>
+    /** 所有订阅的当前可用节点池（模板订阅保留原节点名，其他订阅使用唯一内部别名）。 */
+    suspend fun nodes(): List<NodeInfo> = snapshot().nodes
+
+    /** 需要注入基础配置、供非模板订阅节点在 mihomo 中实际可用的代理定义。 */
+    suspend fun poolProxies(): List<Map<String, Any?>> = snapshot().definitions.values.toList()
+
+    /** 一次性读取节点、定义与主干版本，避免各调用方看到不同池状态。 */
+    suspend fun snapshot(): NodePoolSnapshot
 }
 
 class NodeCatalogRepositoryImpl(
@@ -42,78 +65,204 @@ class NodeCatalogRepositoryImpl(
     private val api: MihomoApi
 ) : NodeCatalogRepository {
 
-    private data class Parsed(val nodes: List<NodeInfo>, val hasProviders: Boolean)
-
     private val lock = Any()
-    private var cacheKey: String? = null
-    private var cached: List<NodeInfo> = emptyList()
-    private var cachedHasProviders: Boolean = false
+    private val fileCache = mutableMapOf<String, Pair<String, List<PoolProxyDefinition>>>()
     private var providerNodes: List<NodeInfo> = emptyList()
     private var providerFetchedAt: Long = 0L
+    private var providerTemplateId: String = ""
 
-    override suspend fun nodes(): List<NodeInfo> = withContext(Dispatchers.IO) {
-        val activeId = settings.settings.first().activeSubId
-        if (activeId.isBlank()) return@withContext emptyList()
-        val file = File(File(context.filesDir, "profiles"), "${com.mihomo.gateway.model.SubscriptionCodec.cacheId(activeId)}.yaml")
-        if (!file.exists()) return@withContext emptyList()
-        val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
-        val local: List<NodeInfo>
-        val hasProviders: Boolean
-        synchronized(lock) {
-            if (key != cacheKey) {
-                val parsed = parse(file.readText())
-                cacheKey = key
-                cached = parsed.nodes
-                cachedHasProviders = parsed.hasProviders
-                providerNodes = emptyList()
-                providerFetchedAt = 0L
+    override suspend fun snapshot(): NodePoolSnapshot = withContext(Dispatchers.IO) {
+        val current = settings.settings.first()
+        val activeId = current.templateId
+        if (activeId.isBlank()) return@withContext NodePoolSnapshot()
+        val profiles = SubscriptionCodec.decode(current.subscriptions)
+        val nodes = mutableListOf<NodeInfo>()
+        val definitions = LinkedHashMap<String, Map<String, Any?>>()
+        val revisionParts = mutableListOf<String>()
+        val knownSourceNames = mutableSetOf<String>()
+        profiles.forEach { profile ->
+            val isTemplate = profile.id == activeId
+            if (!isTemplate && !profile.enabledAsNodeSource) return@forEach
+            val parsed = parseCache(profile.id)
+            parsed.forEach { definition ->
+                knownSourceNames += definition.sourceName
+                val fingerprint = NodePool.definitionFingerprint(definition.type, definition.fields)
+                val alias = NodePool.alias(
+                    profile.id,
+                    definition.sourceName,
+                    isTemplate,
+                    definition.fromProvider,
+                    fingerprint
+                )
+                val key = NodePool.key(profile.id, definition.sourceName)
+                nodes += NodeInfo(
+                    name = alias,
+                    type = definition.type,
+                    key = key,
+                    subscriptionId = profile.id,
+                    sourceName = definition.sourceName,
+                    subscriptionName = profile.name,
+                    displayName = if (isTemplate && !definition.fromProvider) {
+                        definition.sourceName
+                    } else {
+                        "${definition.sourceName} · ${profile.name.take(12)}"
+                    },
+                    fromProvider = definition.fromProvider
+                )
+                definitions[alias] = LinkedHashMap<String, Any?>(definition.fields).also {
+                    it["name"] = alias
+                }
+                revisionParts += "$key=$alias:${definition.type}:${definition.fields.hashCode()}"
             }
-            local = cached
-            hasProviders = cachedHasProviders
         }
-        if (!hasProviders) return@withContext local
-        // proxy-providers 的节点不在订阅 YAML 内，通过本机内核 API 补齐（短缓存避免频繁请求）
-        val now = System.currentTimeMillis()
-        val remote = synchronized(lock) {
-            if (providerFetchedAt > 0L && now - providerFetchedAt < PROVIDER_CACHE_MS) {
+        val existingKeys = nodes.map { it.key }.toSet()
+        val existingNames = nodes.map { it.name }.toSet()
+        val templateProviders = templateProviderNodes(activeId, knownSourceNames).filter { node ->
+            node.key !in existingKeys &&
+                node.name !in existingNames &&
+                !NodePool.isManagedAlias(node.name)
+        }
+        nodes += templateProviders
+        val distinctNodes = nodes.distinctBy { it.key }
+        val revision = digest(
+            (revisionParts + templateProviders.map { "${it.key}=${it.name}:${it.type}" })
+                .sorted()
+                .joinToString("|")
+        )
+        NodePoolSnapshot(revision, activeId, distinctNodes, definitions)
+    }
+
+    private fun digest(text: String): String = runCatching {
+        MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .take(8)
+            .joinToString("") { "%02x".format(it) }
+    }.getOrDefault(text.hashCode().toUInt().toString(16))
+
+    private fun cacheFile(subscriptionId: String): File =
+        NodePool.cacheFile(context.filesDir, subscriptionId)
+
+    private fun parseCache(subscriptionId: String): List<PoolProxyDefinition> {
+        val file = cacheFile(subscriptionId)
+        val sidecar = NodePool.providerSidecarFile(context.filesDir, subscriptionId)
+        if (!file.exists() && !sidecar.exists()) return emptyList()
+        val cacheKey = buildString {
+            append(file.absolutePath).append(':').append(file.lastModified()).append(':').append(file.length())
+            append('|')
+            append(sidecar.absolutePath).append(':').append(sidecar.lastModified()).append(':').append(sidecar.length())
+        }
+        synchronized(lock) {
+            fileCache[subscriptionId]?.let { (key, parsed) ->
+                if (key == cacheKey) return parsed
+            }
+        }
+        val local = if (file.exists()) {
+            runCatching { NodePoolParser.parse(file.readText()) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val providers = if (sidecar.exists()) {
+            runCatching { ProviderCacheCodec.decodeDefinitions(sidecar.readText()) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val parsed = NodePoolParser.mergeDefinitions(local, providers)
+        synchronized(lock) {
+            fileCache[subscriptionId] = cacheKey to parsed
+        }
+        return parsed
+    }
+
+    private suspend fun templateProviderNodes(
+        activeId: String,
+        knownSourceNames: Set<String>
+    ): List<NodeInfo> {
+        val cached = synchronized(lock) {
+            if (providerTemplateId == activeId && providerFetchedAt > 0L &&
+                System.currentTimeMillis() - providerFetchedAt < PROVIDER_CACHE_MS
+            ) {
                 providerNodes
             } else {
                 null
             }
         }
-        val mergedProviders = remote ?: runCatching {
-            api.proxies().getOrNull().orEmpty()
-                .filter { !it.isGroup && !ProxyNames.isInfoNode(it.name) && it.name.isNotBlank() }
-                .map { NodeInfo(it.name, it.type.lowercase()) }
-                .filter { node -> local.none { it.name == node.name } }
-        }.getOrDefault(emptyList()).also { fetched ->
-            synchronized(lock) {
-                providerNodes = fetched
-                providerFetchedAt = System.currentTimeMillis()
-            }
+        if (cached != null) return cached
+        val templateText = runCatching {
+            cacheFile(activeId).takeIf { it.exists() }?.readText()
+        }.getOrNull().orEmpty()
+        val configuredProviders = NodePoolParser.providerNames(templateText)
+        // 模板本身未声明 proxy-providers 时，运行内核中任何"非别名节点"都属于模板本地节点、
+        // 内置伪目标或其它来源，不能当作该订阅的 Provider 节点统计。
+        val providers = if (configuredProviders.isEmpty()) {
+            emptyList()
+        } else {
+            api.providers().getOrNull()
         }
-        local + mergedProviders
-    }
-
-    private fun parse(text: String): Parsed {
-        val root = runCatching {
-            Yaml(SafeConstructor()).load<Any?>(text) as? Map<*, *>
-        }.getOrNull() ?: return Parsed(emptyList(), false)
-        val proxies = root["proxies"] as? List<*> ?: emptyList<Any?>()
-        val nodes = proxies.mapNotNull { item ->
-            val map = item as? Map<*, *> ?: return@mapNotNull null
-            val name = map["name"]?.toString()?.trim().orEmpty()
-            if (name.isBlank()) return@mapNotNull null
+        val live = if (configuredProviders.isEmpty()) {
+            emptyList()
+        } else {
+            api.proxies().getOrNull().orEmpty()
+        }
+        val fetched = filterTemplateProviderProxies(
+            live = live,
+            providers = providers,
+            configuredProviders = configuredProviders,
+            knownNames = knownSourceNames
+        ).map { proxy ->
             NodeInfo(
-                name = name,
-                type = map["type"]?.toString()?.lowercase().orEmpty(),
+                name = proxy.name,
+                type = proxy.type.lowercase(),
+                key = NodePool.key(activeId, proxy.name),
+                subscriptionId = activeId,
+                sourceName = proxy.name,
+                displayName = proxy.name,
+                fromProvider = true
             )
         }
-        val providers = root["proxy-providers"] as? Map<*, *>
-        return Parsed(nodes, providers != null && providers.isNotEmpty())
+        synchronized(lock) {
+            providerNodes = fetched
+            providerFetchedAt = System.currentTimeMillis()
+            providerTemplateId = activeId
+        }
+        return fetched
     }
 
     private companion object {
         const val PROVIDER_CACHE_MS = 30_000L
+    }
+}
+
+/**
+ * 从运行内核的代理列表中筛选出真正属于模板订阅 Provider 的节点：
+ * - 模板配置未声明任何 Provider 时返回空；
+ * - Provider 接口可用时，只接受已配置 Provider 且由该接口列出的节点名；
+ * - Provider 接口不可用时退回到按名称过滤旧逻辑，但排除内置伪目标、内部组、
+ *   信息节点、节点池别名以及任何订阅缓存中已知的本地节点名，避免把旧模板节点误归属。
+ */
+internal fun filterTemplateProviderProxies(
+    live: List<ProxyNode>,
+    providers: List<ProviderInfo>?,
+    configuredProviders: Set<String>,
+    knownNames: Set<String>
+): List<ProxyNode> {
+    if (configuredProviders.isEmpty()) return emptyList()
+    if (providers != null) {
+        val providerNodeNames = providers
+            .filter { info ->
+                configuredProviders.any { configured -> info.name.equals(configured, ignoreCase = true) }
+            }
+            .flatMap { it.proxyNames }
+            .toSet()
+        if (providerNodeNames.isEmpty()) return emptyList()
+        return live.filter { !it.isGroup && it.name in providerNodeNames && it.name !in knownNames }
+    }
+    return live.filter { proxy ->
+        proxy.name.isNotBlank() &&
+            !proxy.isGroup &&
+            !ProxyCatalog.isBuiltinTarget(proxy.name) &&
+            !ProxyCatalog.isInternalGroup(proxy.name) &&
+            !ProxyNames.isInfoNode(proxy.name) &&
+            !NodePool.isManagedAlias(proxy.name) &&
+            proxy.name !in knownNames
     }
 }

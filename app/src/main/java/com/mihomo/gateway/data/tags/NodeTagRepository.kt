@@ -135,7 +135,7 @@ class NodeTagRepositoryImpl(
                 else -> false
             }
         }
-        val lower = node.name.lowercase()
+        val lower = node.sourceName.lowercase()
         val includeOk = tag.include.isEmpty() || tag.include.any { TagMatcher.hit(lower, it) }
         val excludeHit = tag.exclude.any { TagMatcher.hit(lower, it) }
         return includeOk && !excludeHit

@@ -8,13 +8,13 @@
 - 为单台设备增加 mihomo listener：
   - 	ype: tproxy
   - port: 7900
-  - proxy: __dev_aad4491b2c
+  - proxy: __dev_policy_a
   - udp: true
 - ip6tables 在通用 TPROXY 规则前增加：
   - -m mac --mac-source <MAC> -j TPROXY --on-port 7900
   - DNS 53 / DHCPv6 547 仍先 RETURN
-- 同一台 Windows 的 IPv6 字面量流量，mihomo 日志从默认节点变为：
-  __dev_aad4491b2c[新加坡高速05]
+- 同一台测试设备的 IPv6 字面量流量，mihomo 日志从默认节点变为：
+  __dev_policy_a[新加坡 05]
 
 ## 结论
 

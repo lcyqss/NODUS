@@ -34,6 +34,9 @@ object BackupCodec {
         val subName: String? = null,
         val subscriptions: String? = null,
         val activeSubId: String? = null,
+        val templateSubId: String? = null,
+        val fallbackSubId: String? = null,
+        val autoFailover: Boolean? = null,
         val ipMode: String? = null,
         val blockIpv6: Boolean? = null,
         val ipv6Gateway: Boolean? = null,
@@ -90,6 +93,9 @@ object BackupCodec {
                     .put("subName", current.subName)
                     .put("subscriptions", current.subscriptions)
                     .put("activeSubId", current.activeSubId)
+                    .put("templateSubId", current.templateId)
+                    .put("fallbackSubId", current.fallbackSubId)
+                    .put("autoFailover", current.autoFailover)
                     .put("ipMode", current.ipMode.name)
                     .put("blockIpv6", current.blockIpv6)
                     .put("ipv6Gateway", current.ipv6Gateway)
@@ -126,6 +132,9 @@ object BackupCodec {
                 subName = s.stringOrNull("subName"),
                 subscriptions = s.stringOrNull("subscriptions"),
                 activeSubId = s.stringOrNull("activeSubId"),
+                templateSubId = s.stringOrNull("templateSubId"),
+                fallbackSubId = s.stringOrNull("fallbackSubId"),
+                autoFailover = s.booleanOrNull("autoFailover"),
                 ipMode = s.stringOrNull("ipMode"),
                 blockIpv6 = s.booleanOrNull("blockIpv6"),
                 ipv6Gateway = s.booleanOrNull("ipv6Gateway"),

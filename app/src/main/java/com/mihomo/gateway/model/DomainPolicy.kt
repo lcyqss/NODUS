@@ -59,6 +59,25 @@ data class DomainPolicy(
         get() = name.ifBlank { patterns.firstOrNull()?.value ?: id.take(8) }
 }
 
+/** 判断连接主机名是否命中该域名策略的任一条 pattern；仅启用的策略参与。 */
+fun DomainPolicy.matchesHost(host: String): Boolean = matchingPattern(host) != null
+
+/** 返回首个命中的 pattern（按配置顺序）；未启用或未命中时返回 null。 */
+fun DomainPolicy.matchingPattern(host: String): DomainPattern? {
+    if (!enabled) return null
+    val normalized = host.trim().lowercase().trimEnd('.')
+    if (normalized.isEmpty()) return null
+    return patterns.firstOrNull { pattern ->
+        val value = pattern.value.trim().trimStart('.').lowercase()
+        if (value.isEmpty()) return@firstOrNull false
+        when (pattern.kind) {
+            DomainMatchKind.DOMAIN -> normalized == value
+            DomainMatchKind.SUFFIX -> normalized == value || normalized.endsWith(".$value")
+            DomainMatchKind.KEYWORD -> normalized.contains(value)
+        }
+    }
+}
+
 object DomainPolicyCodec {
 
     fun decode(raw: String): List<DomainPolicy> {

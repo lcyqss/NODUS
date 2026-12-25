@@ -6,10 +6,18 @@ import android.util.Log
 import com.mihomo.gateway.core.CoreInstaller
 import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.catalog.NodeCatalogRepository
+import com.mihomo.gateway.data.catalog.NodePool
+import com.mihomo.gateway.data.catalog.NodePoolParser
+import com.mihomo.gateway.data.catalog.PoolProxyDefinition
+import com.mihomo.gateway.data.catalog.ProviderCacheCodec
+import com.mihomo.gateway.data.catalog.ProviderCacheEntry
+import com.mihomo.gateway.data.catalog.ProviderSource
 import com.mihomo.gateway.data.config.ConfigCompiler
 import com.mihomo.gateway.data.config.ConfigDocument
 import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.config.ManagedSections
+import com.mihomo.gateway.data.store.BranchSnapshotStore
 import com.mihomo.gateway.data.store.RuleSnapshotStore
 import com.mihomo.gateway.data.policy.DevicePolicyApplier
 import com.mihomo.gateway.data.policy.DomainPolicyApplier
@@ -18,13 +26,20 @@ import com.mihomo.gateway.data.policy.toPolicyRule
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.model.ProviderMeta
 import com.mihomo.gateway.model.SubscriptionCodec
+import com.mihomo.gateway.model.SubscriptionFailover
 import com.mihomo.gateway.model.SubscriptionProfile
+import com.mihomo.gateway.model.SubscriptionRetryPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -33,7 +48,12 @@ import org.yaml.snakeyaml.constructor.SafeConstructor
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-data class ProfileFetch(val nodeCount: Int, val providers: List<ProviderMeta>)
+data class ProfileFetch(
+    val nodeCount: Int,
+    val providers: List<ProviderMeta>,
+    /** 远程 Provider 侧车下载/解析错误，空表示正常。 */
+    val providerError: String = ""
+)
 
 interface ProfileRepository {
     /** 下载并写入该订阅的缓存，返回解析出的节点数与 provider 元数据。 */
@@ -50,6 +70,30 @@ interface ProfileRepository {
 
     /** 读取缓存里的 provider 元数据（只读）。 */
     suspend fun readProviders(profile: SubscriptionProfile): List<ProviderMeta>
+
+    /** 远程 Provider 侧车缓存中的节点总数（未下载/无远程 Provider 为 0）。 */
+    suspend fun providerCacheNodeCount(profile: SubscriptionProfile): Int = 0
+
+    /** 读取 Provider 级侧车状态（节点数、更新时间、间隔、错误）。 */
+    suspend fun providerCacheEntries(profile: SubscriptionProfile): List<ProviderCacheEntry> = emptyList()
+
+    /** 清理已不在订阅列表中的孤儿缓存文件，返回删除数量。 */
+    suspend fun pruneOrphanCaches(): Int = 0
+
+    /** 返回当前缺少本地缓存文件的订阅列表（备份恢复后检测）。 */
+    suspend fun missingCacheProfiles(): List<SubscriptionProfile> = emptyList()
+
+    /** 重新下载所有缺少缓存的订阅，返回成功下载数量。 */
+    suspend fun redownloadMissingCaches(): Result<Int> = Result.success(0)
+
+    /** 按 Provider 自身 interval 刷新到期远程 Provider 缓存，返回刷新的订阅/Provider 数量。 */
+    suspend fun refreshDueProviders(): Result<Int> = Result.success(0)
+
+    /** 手动立即刷新指定订阅的全部远程 Provider 缓存，返回本次 Provider 错误提示（空表示正常）。 */
+    suspend fun refreshProvidersNow(profile: SubscriptionProfile): Result<String> = Result.success("")
+
+    /** 手动立即刷新指定订阅中的单个 Provider，返回本次该 Provider 的错误提示（空表示正常）。 */
+    suspend fun refreshProviderNow(profile: SubscriptionProfile, providerName: String): Result<String> = Result.success("")
 
     suspend fun deleteCache(profile: SubscriptionProfile)
 
@@ -69,6 +113,8 @@ class ProfileRepositoryImpl(
     private val configTransaction: ConfigTransaction,
     private val snapshot: RuleSnapshotStore,
     private val domainSnapshot: RuleSnapshotStore,
+    private val nodeCatalog: NodeCatalogRepository,
+    private val branchSnapshots: BranchSnapshotStore,
     private val base: String = AppConfig.BASE_DIR
 ) : ProfileRepository {
 
@@ -94,14 +140,19 @@ class ProfileRepositoryImpl(
             return Result.failure(IllegalArgumentException("请输入 http(s) 订阅链接"))
         }
         val body = download(url).getOrElse { error ->
+            val now = System.currentTimeMillis()
             updateProfileMeta(profile.id) {
-                it.copy(lastError = error.message?.take(120)?.ifBlank { "下载失败" } ?: "下载失败")
+                it.copy(
+                    lastAttemptAt = now,
+                    updateFailures = it.updateFailures + 1,
+                    lastError = error.message?.take(120)?.ifBlank { "下载失败" } ?: "下载失败"
+                )
             }
             return Result.failure(error)
         }
         val meta = runCatching { parseMeta(body) }.getOrElse { ProfileFetch(0, emptyList()) }
         val cache = cacheFile(profile)
-        runCatching {
+        val writeResult = runCatching {
             cache.parentFile?.mkdirs()
             val tmp = File(cache.parentFile, "${cache.name}.tmp")
             tmp.writeText(body)
@@ -110,24 +161,53 @@ class ProfileRepositoryImpl(
                 tmp.copyTo(cache, overwrite = true)
                 tmp.delete()
             }
-        }.onFailure { return Result.failure(it) }
+        }
+        if (writeResult.isFailure) {
+            val error = writeResult.exceptionOrNull() ?: IllegalStateException("写入缓存失败")
+            val now = System.currentTimeMillis()
+            updateProfileMeta(profile.id) {
+                it.copy(
+                    lastAttemptAt = now,
+                    updateFailures = it.updateFailures + 1,
+                    lastError = error.message?.take(120)?.ifBlank { "写入缓存失败" } ?: "写入缓存失败"
+                )
+            }
+            return Result.failure(error)
+        }
+        val now = System.currentTimeMillis()
         updateProfileMeta(profile.id) {
             it.copy(
-                lastUpdateAt = System.currentTimeMillis(),
+                lastUpdateAt = now,
+                lastAttemptAt = now,
+                updateFailures = 0,
                 nodeCount = meta.nodeCount,
                 lastError = ""
             )
         }
-        return Result.success(meta)
+        val providerError = refreshProviderCache(profile, body) ?: ""
+        return Result.success(meta.copy(providerError = providerError))
     }
 
     override suspend fun installFromCache(profile: SubscriptionProfile): Result<Unit> =
         withContext(Dispatchers.IO) {
             val cache = cacheFile(profile)
             if (!cache.exists()) {
-                return@withContext Result.failure(IllegalStateException("没有可用的缓存配置，请先更新"))
+                val error = IllegalStateException("没有可用的缓存配置，请先更新")
+                updateProfileMeta(profile.id) { it.copy(lastError = error.message.orEmpty()) }
+                return@withContext Result.failure(error)
             }
             install(cache, profile)
+                .onSuccess {
+                    updateProfileMeta(profile.id) { if (it.lastError.isBlank()) it else it.copy(lastError = "") }
+                }
+                .onFailure { error ->
+                    updateProfileMeta(profile.id) {
+                        it.copy(
+                            lastError = error.message?.take(120)?.ifBlank { "应用订阅失败" }
+                                ?: "应用订阅失败"
+                        )
+                    }
+                }
         }
 
     override suspend fun switchTo(profile: SubscriptionProfile): Result<Unit> =
@@ -148,31 +228,61 @@ class ProfileRepositoryImpl(
         val list = SubscriptionCodec.decode(current.subscriptions)
         var updated = 0
         var lastError: Throwable? = null
+        var activeFailed = false
+        val now = System.currentTimeMillis()
         for (profile in list) {
             if (profile.autoUpdateMinutes <= 0) continue
-            val due = System.currentTimeMillis() - profile.lastUpdateAt >=
-                profile.autoUpdateMinutes * 60_000L
-            if (!due) continue
+            if (!SubscriptionRetryPolicy.isDue(profile, now)) continue
             val fetched = fetchToCache(profile)
             if (fetched.isFailure) {
                 lastError = fetched.exceptionOrNull()
+                if (profile.id == current.templateId) activeFailed = true
                 continue
             }
             updated++
-            if (profile.id == current.activeSubId) {
+            if (profile.id == current.templateId) {
                 installFromCache(profile).onFailure { error ->
                     lastError = error
+                    activeFailed = true
                     updateProfileMeta(profile.id) {
                         it.copy(lastError = error.message?.take(120) ?: "应用订阅失败")
                     }
                 }
             }
         }
-        if (updated == 0 && lastError != null) {
+        val recovered = activeFailed && failoverAfterUpdateFailure()
+        if (updated == 0 && lastError != null && !recovered) {
             Result.failure(lastError ?: IllegalStateException("自动更新失败"))
         } else {
             Result.success(updated)
         }
+    }
+
+    /** 当前订阅后台更新失败后，按显式开关与默认备用设置切换一次，原订阅保留为备用便于回滚。 */
+    private suspend fun failoverAfterUpdateFailure(): Boolean {
+        val snapshot = settings.settings.first()
+        val activeId = snapshot.templateId
+        val failed = SubscriptionCodec.decode(snapshot.subscriptions)
+            .firstOrNull { it.id == activeId }
+        val target = SubscriptionFailover.select(snapshot, activeId) ?: return false
+        return switchTo(target).fold(
+            onSuccess = {
+                settings.update {
+                    it.copy(
+                        activeSubId = target.id,
+                        templateSubId = target.id,
+                        subName = target.name,
+                        fallbackSubId = activeId
+                    )
+                }
+                Log.i(TAG, "auto failover: ${failed?.name.orEmpty()} -> ${target.name}")
+                true
+            },
+            onFailure = { error ->
+                Log.w(TAG, "auto failover to ${target.name} failed: ${error.message}")
+                false
+            }
+        )
     }
 
     override suspend fun readProviders(profile: SubscriptionProfile): List<ProviderMeta> =
@@ -182,8 +292,310 @@ class ProfileRepositoryImpl(
             runCatching { parseMeta(cache.readText()).providers }.getOrDefault(emptyList())
         }
 
+    override suspend fun providerCacheNodeCount(profile: SubscriptionProfile): Int =
+        withContext(Dispatchers.IO) {
+            val sidecar = NodePool.providerSidecarFile(context.filesDir, profile.id)
+            if (!sidecar.exists()) return@withContext 0
+            runCatching { ProviderCacheCodec.decodeNodeCount(sidecar.readText()) }.getOrDefault(0)
+        }
+
+    override suspend fun providerCacheEntries(profile: SubscriptionProfile): List<ProviderCacheEntry> =
+        withContext(Dispatchers.IO) {
+            val sidecar = NodePool.providerSidecarFile(context.filesDir, profile.id)
+            if (!sidecar.exists()) return@withContext emptyList()
+            runCatching { ProviderCacheCodec.decodeEntries(sidecar.readText()) }.getOrDefault(emptyList())
+        }
+
+    override suspend fun pruneOrphanCaches(): Int = withContext(Dispatchers.IO) {
+        val current = settings.settings.first()
+        val validNames = SubscriptionCodec.decode(current.subscriptions)
+            .flatMap { NodePool.cacheFileNames(it.id) }
+            .toSet()
+        val dir = File(context.filesDir, "profiles")
+        if (!dir.exists()) return@withContext 0
+        var deleted = 0
+        dir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val name = file.name
+            val managed = name.endsWith(".yaml") || name.endsWith(".providers.json")
+            if (managed && name !in validNames && file.delete()) deleted++
+        }
+        deleted
+    }
+
+    override suspend fun missingCacheProfiles(): List<SubscriptionProfile> =
+        withContext(Dispatchers.IO) {
+            val current = settings.settings.first()
+            SubscriptionCodec.decode(current.subscriptions)
+                .filter { !cacheFile(it).exists() }
+        }
+
+    override suspend fun redownloadMissingCaches(): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            var restored = 0
+            for (profile in missingCacheProfiles()) {
+                if (fetchToCache(profile).isSuccess) restored++
+            }
+            Result.success(restored)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     override suspend fun deleteCache(profile: SubscriptionProfile) {
-        withContext(Dispatchers.IO) { cacheFile(profile).delete() }
+        withContext(Dispatchers.IO) {
+            cacheFile(profile).delete()
+            NodePool.providerSidecarFile(context.filesDir, profile.id).delete()
+        }
+    }
+
+    /**
+     * 远程 proxy-providers 不能直接从订阅原文拿到节点列表，
+     * 在订阅更新时顺带下载 Provider 节点并写入侧车缓存，供节点池和多订阅策略使用。
+     * 下载失败时保留旧侧车，避免临时网络问题清空已有节点。
+     */
+    override suspend fun refreshDueProviders(): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val current = settings.settings.first()
+            val profiles = SubscriptionCodec.decode(current.subscriptions)
+            val now = System.currentTimeMillis()
+            var changed = 0
+            for (profile in profiles) {
+                val cache = cacheFile(profile)
+                if (!cache.exists()) continue
+                val body = runCatching { cache.readText() }.getOrNull() ?: continue
+                val sources = runCatching { NodePoolParser.providerSources(body) }.getOrDefault(emptyList())
+                if (sources.isEmpty()) continue
+                val sidecar = NodePool.providerSidecarFile(context.filesDir, profile.id)
+                val existing = if (sidecar.exists()) {
+                    runCatching { ProviderCacheCodec.decodeEntries(sidecar.readText()) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val dueKeys = sources.filter { source ->
+                    val old = existing.firstOrNull { it.key == source.key }
+                        ?: existing.firstOrNull { source.name.isNotBlank() && it.name == source.name }
+                    val intervalSeconds = source.intervalSec.takeIf { it > 0 } ?: DEFAULT_PROVIDER_INTERVAL_SEC
+                    old == null || now - old.updatedAt >= intervalSeconds * 1000L
+                }.map { it.key }.toSet()
+                if (dueKeys.isEmpty()) continue
+                if (refreshProviderCache(profile, body, dueKeys) != null) changed++
+            }
+            Result.success(changed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun refreshProvidersNow(profile: SubscriptionProfile): Result<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                val cache = cacheFile(profile)
+                if (!cache.exists()) {
+                    return@withContext Result.failure(IllegalStateException("没有缓存配置，请先更新订阅"))
+                }
+                val body = runCatching { cache.readText() }.getOrElse { return@withContext Result.failure(it) }
+                Result.success(refreshProviderCache(profile, body, onlyKeys = null) ?: "")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    override suspend fun refreshProviderNow(
+        profile: SubscriptionProfile,
+        providerName: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cache = cacheFile(profile)
+            if (!cache.exists()) {
+                return@withContext Result.failure(IllegalStateException("没有缓存配置，请先更新订阅"))
+            }
+            val body = runCatching { cache.readText() }.getOrElse { return@withContext Result.failure(it) }
+            val source = NodePoolParser.providerSources(body)
+                .firstOrNull { it.name == providerName }
+                ?: return@withContext Result.failure(IllegalStateException("未找到 Provider：$providerName"))
+            val message = refreshProviderCache(profile, body, onlyKeys = setOf(source.key)) ?: ""
+            Result.success(message)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun refreshProviderCache(
+        profile: SubscriptionProfile,
+        body: String,
+        onlyKeys: Set<String>? = null
+    ): String? {
+        val sidecar = NodePool.providerSidecarFile(context.filesDir, profile.id)
+        val sources = runCatching { NodePoolParser.providerSources(body) }.getOrDefault(emptyList())
+        if (sources.isEmpty()) {
+            if (onlyKeys != null) return null
+            sidecar.delete()
+            updateProviderError(profile.id, "")
+            return ""
+        }
+        val targetSources = if (onlyKeys == null) sources else sources.filter { it.key in onlyKeys }
+        if (targetSources.isEmpty()) return null
+        val existing = if (sidecar.exists()) {
+            runCatching { ProviderCacheCodec.decodeEntries(sidecar.readText()) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val nextEntries = LinkedHashMap<String, ProviderCacheEntry>()
+        if (onlyKeys != null) {
+            // 只刷新到期 Provider 时保留其余 Provider 的现有缓存
+            for (source in sources) {
+                if (source.key in onlyKeys) continue
+                val old = existing.firstOrNull { it.key == source.key }
+                    ?: existing.firstOrNull { source.name.isNotBlank() && it.name == source.name }
+                    ?: continue
+                nextEntries[source.key] = old.copy(
+                    key = source.key,
+                    name = source.name,
+                    intervalSec = source.intervalSec
+                )
+            }
+        }
+        val errors = mutableListOf<String>()
+        var anySuccess = false
+        val now = System.currentTimeMillis()
+        val semaphore = Semaphore(4)
+        val fetched = coroutineScope {
+            targetSources.map { source ->
+                val old = existing.firstOrNull { it.key == source.key }
+                    ?: existing.firstOrNull { source.name.isNotBlank() && it.name == source.name }
+                async {
+                    val result = semaphore.withPermit { fetchProvider(source, old) }
+                    Triple(source, old, result)
+                }
+            }.awaitAll()
+        }
+        for ((source, old, result) in fetched) {
+            val oldEntry = old?.copy(key = source.key, name = source.name, intervalSec = source.intervalSec)
+            when (result) {
+                is ProviderFetchResult.Updated -> {
+                    val parsed = NodePoolParser.parseProvider(result.body)
+                    if (parsed.isNotEmpty()) {
+                        nextEntries[source.key] = ProviderCacheEntry(
+                            key = source.key,
+                            name = source.name,
+                            urlHash = NodePool.shortHash(source.url, 6),
+                            updatedAt = now,
+                            definitions = parsed,
+                            etag = result.etag,
+                            lastModified = result.lastModified,
+                            intervalSec = source.intervalSec,
+                            lastError = ""
+                        )
+                        anySuccess = true
+                    } else {
+                        val error = "Provider 未返回可用节点"
+                        errors += "${source.name}: $error"
+                        nextEntries[source.key] = (oldEntry ?: ProviderCacheEntry(
+                            key = source.key,
+                            name = source.name,
+                            urlHash = NodePool.shortHash(source.url, 6),
+                            intervalSec = source.intervalSec
+                        )).copy(updatedAt = now, lastError = error)
+                    }
+                }
+                ProviderFetchResult.NotModified -> {
+                    if (oldEntry != null && oldEntry.definitions.isNotEmpty()) {
+                        nextEntries[source.key] = oldEntry.copy(updatedAt = now, lastError = "")
+                        anySuccess = true
+                    } else {
+                        errors += "${source.name}: Provider 304 但本地无缓存"
+                    }
+                }
+                is ProviderFetchResult.Failed -> {
+                    errors += "${source.name}: ${result.message}"
+                    nextEntries[source.key] = (oldEntry ?: ProviderCacheEntry(
+                        key = source.key,
+                        name = source.name,
+                        urlHash = NodePool.shortHash(source.url, 6),
+                        intervalSec = source.intervalSec
+                    )).copy(updatedAt = now, lastError = result.message.take(120))
+                    Log.w(TAG, "provider download failed for ${profile.id.take(8)}/${source.name}: ${result.message}")
+                }
+            }
+        }
+        val writeFailed = runCatching {
+            sidecar.parentFile?.mkdirs()
+            val tmp = File(sidecar.parentFile, "${sidecar.name}.tmp")
+            tmp.writeText(ProviderCacheCodec.encodeEntries(nextEntries.values.toList()))
+            if (sidecar.exists()) sidecar.delete()
+            if (!tmp.renameTo(sidecar)) {
+                tmp.copyTo(sidecar, overwrite = true)
+                tmp.delete()
+            }
+        }.onFailure { Log.w(TAG, "provider cache write failed: ${it.message}") }.isFailure
+        val aggregateError = nextEntries.values.firstNotNullOfOrNull { entry ->
+            entry.lastError.takeIf { it.isNotBlank() }?.let { "${entry.name.ifBlank { entry.key }}: $it" }
+        }
+        val message = when {
+            writeFailed -> "Provider 缓存写入失败"
+            errors.isNotEmpty() && anySuccess -> ("部分 Provider 更新失败: " + errors.first()).take(120)
+            errors.isNotEmpty() -> ("Provider 更新失败: " + errors.first()).take(120)
+            aggregateError != null -> ("部分 Provider 更新失败: $aggregateError").take(120)
+            else -> ""
+        }
+        updateProviderError(profile.id, message)
+        return message
+    }
+
+    private sealed interface ProviderFetchResult {
+        data class Updated(val body: String, val etag: String, val lastModified: String) : ProviderFetchResult
+        data object NotModified : ProviderFetchResult
+        data class Failed(val message: String) : ProviderFetchResult
+    }
+
+    private suspend fun fetchProvider(
+        source: ProviderSource,
+        old: ProviderCacheEntry?
+    ): ProviderFetchResult = withContext(Dispatchers.IO) {
+        try {
+            val builder = Request.Builder()
+                .url(source.url)
+                .header("User-Agent", "clash.meta")
+                .header("Accept", "*/*")
+            if (!old?.etag.isNullOrBlank()) builder.header("If-None-Match", old!!.etag)
+            if (!old?.lastModified.isNullOrBlank()) builder.header("If-Modified-Since", old!!.lastModified)
+            client.newCall(builder.build()).execute().use { response ->
+                when {
+                    response.code == 304 -> ProviderFetchResult.NotModified
+                    response.isSuccessful -> {
+                        val body = response.body?.string().orEmpty()
+                        if (body.isBlank()) ProviderFetchResult.Failed("Provider 内容为空")
+                        else ProviderFetchResult.Updated(
+                            body,
+                            response.header("ETag").orEmpty(),
+                            response.header("Last-Modified").orEmpty()
+                        )
+                    }
+                    else -> ProviderFetchResult.Failed("Provider 下载失败: HTTP ${response.code}")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ProviderFetchResult.Failed(
+                e.message?.take(80)?.ifBlank { "Provider 下载失败" } ?: "Provider 下载失败"
+            )
+        }
+    }
+
+    private suspend fun updateProviderError(subscriptionId: String, message: String) {
+        updateProfileMeta(subscriptionId) { profile ->
+            if (profile.providerError == message) profile else profile.copy(providerError = message)
+        }
     }
 
     override suspend fun reload(): Result<Unit> = withContext(Dispatchers.IO) {
@@ -234,10 +646,12 @@ class ProfileRepositoryImpl(
         val nodeCount = (root["proxies"] as? List<*>)?.size ?: 0
         val providers = (root["proxy-providers"] as? Map<*, *>)?.entries?.mapNotNull { entry ->
             val value = entry.value as? Map<*, *> ?: return@mapNotNull null
+            val payload = value["payload"] as? List<*>
             ProviderMeta(
                 name = entry.key?.toString().orEmpty(),
                 type = value["type"]?.toString().orEmpty().ifBlank { "http" },
-                url = value["url"]?.toString().orEmpty()
+                url = value["url"]?.toString().orEmpty(),
+                nodeCount = payload?.size ?: -1
             )
         } ?: emptyList()
         return ProfileFetch(nodeCount, providers)
@@ -258,22 +672,22 @@ class ProfileRepositoryImpl(
         settings.update { current ->
             val list = SubscriptionCodec.decode(current.subscriptions)
             val name = list.firstOrNull { it.id == id }?.name ?: current.subName
-            current.copy(activeSubId = id, subName = name)
+            current.copy(activeSubId = id, templateSubId = id, subName = name)
         }
     }
 
     private suspend fun restoreActive(id: String, name: String) {
-        settings.update { it.copy(activeSubId = id, subName = name) }
+        settings.update { it.copy(activeSubId = id, templateSubId = id, subName = name) }
     }
 
     /** 原子替换：先备份，切换订阅配置并保留用户选择的地址族和运行模式；不可用则回滚。 */
     private suspend fun install(file: File, profile: SubscriptionProfile): Result<Unit> = installMutex.withLock {
         val previousSettings = settings.settings.first()
-        val switched = previousSettings.activeSubId != profile.id
+        val switched = previousSettings.templateId != profile.id
         // 先切到目标订阅，策略编译时 NodeCatalog 才能读取新订阅的节点
         if (switched) setActive(profile.id)
         suspend fun abort(message: String): Result<Unit> {
-            if (switched) restoreActive(previousSettings.activeSubId, previousSettings.subName)
+            if (switched) restoreActive(previousSettings.templateId, previousSettings.subName)
             return Result.failure(IllegalStateException(message))
         }
 
@@ -312,6 +726,7 @@ class ProfileRepositoryImpl(
         val baseText = shell.run("cat $base/config.yaml 2>/dev/null", 20_000).stdout
         val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
         var compiledDomainRules: List<String> = emptyList()
+        var injectedNames: Set<String> = emptySet()
         val compiled = try {
             if (baseText.isNotBlank()) {
                 val baseWithRules = ConfigDocument.withCustomRules(
@@ -333,7 +748,25 @@ class ProfileRepositoryImpl(
                         domainGroups = domainContribution.groups,
                         domainRules = domainContribution.rules
                     )
-                    ConfigCompiler.compile(baseText, sections) to device.getOrThrow()
+                    val originalNames = ConfigDocument.proxyNames(baseText)
+                    val pool = nodeCatalog.snapshot()
+                    val extraProxies = (pool.definitions.values.toList() + branchSnapshots.proxyDefinitions())
+                        .filter { proxy ->
+                            val name = proxy["name"]?.toString().orEmpty()
+                            name.isNotBlank() && name !in originalNames
+                        }
+                        .distinctBy { it["name"]?.toString() }
+                    val poolAliases = pool.nodes
+                        .filter { it.subscriptionId != pool.templateSubscriptionId }
+                        .map { it.name }
+                        .filter { NodePool.isManagedAlias(it) }
+                    injectedNames = extraProxies.mapNotNull { it["name"]?.toString() }.toSet()
+                    ConfigCompiler.compile(
+                        baseText,
+                        sections,
+                        extraProxies = extraProxies,
+                        poolAliasNames = poolAliases
+                    ) to device.getOrThrow()
                 } else {
                     null
                 }
@@ -387,6 +820,7 @@ class ProfileRepositoryImpl(
         if (ruleSnapshot.isFailure || domainRuleSnapshot.isFailure) {
             return@withLock Result.failure(IllegalStateException("保存规则快照失败"))
         }
+        branchSnapshots.recordInjectedProxyNames(injectedNames)
         Result.success(Unit)
     }
 
@@ -459,5 +893,6 @@ class ProfileRepositoryImpl(
 
     companion object {
         private const val TAG = "GW-Repo"
+        private const val DEFAULT_PROVIDER_INTERVAL_SEC = 3600
     }
 }

@@ -4,7 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihomo.gateway.data.catalog.NodeInfo
 import com.mihomo.gateway.data.config.ConfigCommit
+import com.mihomo.gateway.data.store.BranchSnapshot
 import com.mihomo.gateway.di.AppContainer
+import com.mihomo.gateway.data.store.BranchIds
 import com.mihomo.gateway.model.ConditionTemplate
 import com.mihomo.gateway.model.DomainPolicy
 import com.mihomo.gateway.model.DomainPolicyCodec
@@ -23,6 +25,7 @@ data class DomainPolicyUiState(
     val tags: List<NodeTag> = emptyList(),
     val templates: List<ConditionTemplate> = emptyList(),
     val nodes: List<NodeInfo> = emptyList(),
+    val branchStatuses: Map<String, BranchSnapshot> = emptyMap(),
     val busy: Boolean = false,
     val message: String? = null
 )
@@ -33,6 +36,7 @@ class DomainPolicyViewModel : ViewModel() {
     private val settings = AppContainer.settings
     private val catalog = AppContainer.nodeCatalog
     private val tags = AppContainer.nodeTags
+    private val branchSnapshots = AppContainer.branchSnapshots
     private val conditionTemplates = AppContainer.conditionTemplates
     private val configCoordinator = AppContainer.configCoordinator
 
@@ -63,7 +67,8 @@ class DomainPolicyViewModel : ViewModel() {
             _state.value = _state.value.copy(
                 nodes = nodes,
                 tags = allTags,
-                targets = targets
+                targets = targets,
+                branchStatuses = loadBranchStatuses()
             )
         }
     }
@@ -99,6 +104,7 @@ class DomainPolicyViewModel : ViewModel() {
                 message = if (deleted.isFailure) "删除失败: ${deleted.exceptionOrNull()?.message}"
                 else applyPolicies()
             )
+            refresh()
         }
     }
 
@@ -111,6 +117,7 @@ class DomainPolicyViewModel : ViewModel() {
                 message = if (saved.isFailure) "保存失败: ${saved.exceptionOrNull()?.message}"
                 else applyPolicies()
             )
+            refresh()
         }
     }
 
@@ -123,6 +130,7 @@ class DomainPolicyViewModel : ViewModel() {
                 message = if (moved.isFailure) "保存失败: ${moved.exceptionOrNull()?.message}"
                 else applyPolicies()
             )
+            refresh()
         }
     }
 
@@ -154,6 +162,49 @@ class DomainPolicyViewModel : ViewModel() {
             _state.value = _state.value.copy(message = "模板已删除")
         }
     }
+
+    fun refreshBranch(id: String) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, message = null)
+            val refreshed = repo.refreshBranchSnapshot(id)
+            val message = if (refreshed.isFailure) {
+                "刷新节点失败: ${refreshed.exceptionOrNull()?.message}"
+            } else {
+                val count = refreshed.getOrDefault(0)
+                val applied = configCoordinator.apply("域名策略节点刷新")
+                val base = applied.fold(
+                    onSuccess = { commit ->
+                        when (commit) {
+                            ConfigCommit.Unchanged -> "节点候选未变化（$count 个）"
+                            is ConfigCommit.Applied ->
+                                if (commit.reloaded) "已刷新节点候选（$count 个）"
+                                else "节点候选已写入配置，内核未运行（$count 个）"
+                        }
+                    },
+                    onFailure = { "刷新节点后应用失败: ${it.message}" }
+                )
+                val probe = if (applied.isSuccess) {
+                    AppContainer.policyRefresh.probeBranchNow(BranchIds.domain(id))
+                } else {
+                    null
+                }
+                base + when (probe) {
+                    true -> " · 探测正常"
+                    false -> " · 当前无可用节点"
+                    null -> ""
+                }
+            }
+            _state.value = _state.value.copy(
+                busy = false,
+                message = message,
+                branchStatuses = loadBranchStatuses()
+            )
+            refresh()
+        }
+    }
+
+    private fun loadBranchStatuses(): Map<String, BranchSnapshot> =
+        runCatching { branchSnapshots.all().associateBy { it.branchId } }.getOrDefault(emptyMap())
 
     fun clearMessage() {
         _state.value = _state.value.copy(message = null)

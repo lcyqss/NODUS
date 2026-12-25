@@ -15,7 +15,7 @@
 
 ## Provider
 
-- 良心云 订阅把节点直接写在 proxies:，没有 proxy-providers:
+- 示例订阅 订阅把节点直接写在 proxies:，没有 proxy-providers:
 - 因此详情页显示未使用 Provider 是正确行为
 - 已把提示改为“该订阅未使用 proxy-providers”
 - Provider 健康检查只适用于 mihomo proxy-providers 型订阅

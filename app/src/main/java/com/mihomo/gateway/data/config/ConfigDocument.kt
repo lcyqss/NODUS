@@ -1,5 +1,6 @@
 package com.mihomo.gateway.data.config
 
+import com.mihomo.gateway.data.catalog.NodePool
 import org.yaml.snakeyaml.DumperOptions
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
@@ -19,13 +20,18 @@ object ConfigDocument {
         base: String,
         sections: ManagedSections,
         previousCustomRules: List<String> = emptyList(),
-        previousDomainRules: List<String> = emptyList()
+        previousDomainRules: List<String> = emptyList(),
+        extraProxies: List<Map<String, Any?>> = emptyList(),
+        removeProxyNames: Set<String> = emptySet(),
+        poolAliasNames: List<String> = emptyList()
     ): String {
         val clean = stripLegacyCustomRules(base)
         val options = DumperOptions().apply { defaultFlowStyle = DumperOptions.FlowStyle.BLOCK }
         val yaml = newYaml(options)
         val root = loadRoot(yaml, clean)
 
+        val baseProxyNames = mergeProxies(root, extraProxies, removeProxyNames)
+        augmentOrdinaryGroups(root, poolAliasNames, baseProxyNames)
         mergeGroups(root, sections)
         mergeListeners(root, sections)
         mergeSubRules(root, sections)
@@ -82,6 +88,68 @@ object ConfigDocument {
             addImplicitResolver(Tag.NULL, EMPTY, null, 10)
             addImplicitResolver(Tag.YAML, YAML, "!&*", 10)
         }
+    }
+
+    private fun mergeProxies(
+        root: MutableMap<String, Any?>,
+        extraProxies: List<Map<String, Any?>>,
+        removeProxyNames: Set<String>
+    ): Set<String> {
+        @Suppress("UNCHECKED_CAST")
+        val proxies = (root["proxies"] as? MutableList<Any?>) ?: mutableListOf()
+        // 只清理本应用注入的池节点/上次注入的分支节点，保留订阅原始 proxies 不变
+        proxies.removeAll { item ->
+            val name = nameOf(item).orEmpty()
+            NodePool.isManagedAlias(name) || name in removeProxyNames
+        }
+        val existing = proxies.mapNotNull { nameOf(it) }.toSet()
+        // 与订阅原始节点同名时保留原始节点，避免重复定义
+        proxies.addAll(extraProxies.filter { proxy ->
+            val name = proxy["name"]?.toString().orEmpty()
+            name.isNotBlank() && name !in existing
+        })
+        if (proxies.isEmpty()) root.remove("proxies") else root["proxies"] = proxies
+        return existing
+    }
+
+    /**
+     * 普通设备保守兜底：只给订阅原生策略组（select / url-test / fallback / load-balance）
+     * 追加非模板订阅的池节点，不修改规则语义和嵌套组关系。
+     * select 组同样追加，保证主选择组里可以手动选择跨订阅节点。
+     */
+    private fun augmentOrdinaryGroups(
+        root: MutableMap<String, Any?>,
+        poolAliasNames: List<String>,
+        baseProxyNames: Set<String>
+    ) {
+        val aliases = poolAliasNames.filter { NodePool.isManagedAlias(it) }.distinct()
+        val groups = root["proxy-groups"] as? List<*> ?: return
+        groups.forEach { raw ->
+            @Suppress("UNCHECKED_CAST")
+            val group = raw as? MutableMap<String, Any?> ?: return@forEach
+            val name = group["name"]?.toString().orEmpty()
+            if (name.startsWith("__dev_") || name.startsWith("__dom_")) return@forEach
+            val type = group["type"]?.toString()?.lowercase().orEmpty()
+            if (type !in ORDINARY_POOL_GROUP_TYPES) return@forEach
+            val members = (group["proxies"] as? List<*>)
+                ?.mapNotNull { it?.toString() }
+                ?: return@forEach
+            val cleaned = members.filterNot { NodePool.isManagedAlias(it) }
+            val hasBaseNode = cleaned.any { it in baseProxyNames }
+            val next = if (hasBaseNode) (cleaned + aliases).distinct() else cleaned
+            if (next != members) group["proxies"] = next
+        }
+    }
+
+    /** 读取配置中所有 proxies 名称，供调用方区分原始节点与上次注入节点。 */
+    fun proxyNames(text: String): Set<String> {
+        val root = runCatching {
+            Yaml(SafeConstructor()).load<Any?>(text) as? Map<*, *>
+        }.getOrNull() ?: return emptySet()
+        return (root["proxies"] as? List<*>)
+            ?.mapNotNull { nameOf(it) }
+            ?.toSet()
+            .orEmpty()
     }
 
     private fun mergeGroups(root: MutableMap<String, Any?>, sections: ManagedSections) {
@@ -168,6 +236,8 @@ object ConfigDocument {
 }
 
 private val yaml12Bool = Pattern.compile("^(?:true|True|TRUE|false|False|FALSE)$")
+
+private val ORDINARY_POOL_GROUP_TYPES = setOf("select", "url-test", "fallback", "load-balance")
 
 /** 兼容旧版本配置：首次升级时把 marker 块去掉，规则由快照接管。 */
 private fun stripLegacyCustomRules(text: String): String {

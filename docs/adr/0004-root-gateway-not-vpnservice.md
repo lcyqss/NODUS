@@ -8,7 +8,7 @@
 Android 常规做法是 `VpnService` + TUN（CMFA、v2rayNG 等）。
 本项目目标是“热点客户端 / 局域网设备共享代理”，VpnService 只能接管本机流量。
 
-实测结论（LineageOS 23.2 / Android 16）：
+实测结论（Android 16）：
 - VPN Hotspot：无法注入 tether 路由规则
 - 系统「对已连接的设备使用 VPN」：tether upstream 变为 null，客户端断网
 

@@ -3,11 +3,16 @@ package com.mihomo.gateway.ui.diagnostics
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mihomo.gateway.core.AppConfig
 import com.mihomo.gateway.core.ClientIpv6Status
+import com.mihomo.gateway.core.NetworkDiagnostics
+import com.mihomo.gateway.core.NetworkDiagnosticsParser
 import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.core.ShellLog
 import com.mihomo.gateway.core.ShellRecord
 import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.store.BranchSnapshotStore
+import com.mihomo.gateway.data.store.BranchSnapshotText
 import com.mihomo.gateway.data.store.LogStore
 import com.mihomo.gateway.di.AppContainer
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,13 +33,17 @@ data class DiagnosticsState(
     val dnsFallbackFailures: Int = -1,
     val nodeName: String = "",
     val nodeDelay: Int = -1,
-    val udpProxyEnabled: Boolean = false
+    val udpProxyEnabled: Boolean = false,
+    val environment: String = "",
+    val environmentIssues: List<String> = emptyList(),
+    val branches: String = ""
 )
 
 class DiagnosticsViewModel(
     private val api: MihomoApi = AppContainer.api,
     private val shell: ShellExecutor = AppContainer.shell,
-    private val logStore: LogStore = AppContainer.logStore
+    private val logStore: LogStore = AppContainer.logStore,
+    private val branchSnapshots: BranchSnapshotStore = AppContainer.branchSnapshots
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(DiagnosticsState())
@@ -60,6 +69,65 @@ class DiagnosticsViewModel(
             }
             refreshClientIpv6()
             refreshNetworkStats()
+            refreshEnvironment()
+            refreshBranchStatuses()
+        }
+    }
+
+    private fun refreshBranchStatuses() {
+        val now = System.currentTimeMillis()
+        val list = runCatching { branchSnapshots.all() }.getOrDefault(emptyList())
+            .sortedBy { it.branchId }
+        val text = if (list.isEmpty()) {
+            "暂无设备/域名策略枝干快照"
+        } else {
+            list.joinToString("\n") { snapshot ->
+                "${snapshot.branchId} · ${BranchSnapshotText.summary(snapshot, now)}"
+            }
+        }
+        _state.update { it.copy(branches = text) }
+    }
+
+    /** 网络接口、监听端口、规则链计数与配置不变量；只读展示且不输出 secret。 */
+    private suspend fun refreshEnvironment() {
+        val base = AppConfig.BASE_DIR
+        val config = shell.run("cat $base/config.yaml 2>/dev/null", 10_000).stdout
+        val conf = shell.run("cat $base/gateway.conf 2>/dev/null", 10_000).stdout
+        val gateways = shell.run(
+            ". $base/common.sh 2>/dev/null; IFACE=; list_gateways 2>/dev/null",
+            5_000
+        ).stdout
+        val links = shell.run(
+            "ip -o link show up 2>/dev/null | awk '{print \$2}' | cut -d@ -f1 | cut -d: -f1",
+            5_000
+        ).stdout
+        val ss = shell.run("ss -ltn 2>/dev/null", 5_000).stdout
+        val ruleRaw = shell.run(
+            "for c in MIHOMO_NAT MIHOMO_TPROXY4 MIHOMO_FWD MIHOMO_NAT6 MIHOMO_TPROXY6 MIHOMO6_FWD; do " +
+                "case \$c in " +
+                "MIHOMO_NAT) t='-t nat';; " +
+                "MIHOMO_TPROXY4|MIHOMO_TPROXY6) t='-t mangle';; " +
+                "*) t='';; esac; " +
+                "case \$c in MIHOMO_NAT6|MIHOMO_TPROXY6|MIHOMO6_FWD) cmd=ip6tables;; *) cmd=iptables;; esac; " +
+                "\$cmd \$t -S \$c 2>/dev/null | wc -l; " +
+                "done",
+            8_000
+        ).stdout
+        val gatewayConf = NetworkDiagnosticsParser.gatewayConf(conf)
+        val diagnostics = NetworkDiagnostics(
+            gatewayInterface = gatewayConf["IFACE"].orEmpty(),
+            gateways = NetworkDiagnosticsParser.gateways(gateways),
+            links = NetworkDiagnosticsParser.links(links),
+            gatewayConf = gatewayConf,
+            configPorts = NetworkDiagnosticsParser.configFacts(config),
+            listeningPorts = NetworkDiagnosticsParser.listeningPorts(ss),
+            ruleCounts = NetworkDiagnosticsParser.ruleCounts(ruleRaw)
+        )
+        _state.update {
+            it.copy(
+                environment = diagnostics.render(),
+                environmentIssues = diagnostics.issues
+            )
         }
     }
 
@@ -221,10 +289,26 @@ class DiagnosticsViewModel(
                 appendLine("客户端 IPv6（普通设备）:")
                 ipv6.detail.lineSequence().filter { it.isNotBlank() }.forEach { appendLine(it) }
             }
+            if (s.environment.isNotBlank()) {
+                appendLine()
+                appendLine("网络与配置:")
+                s.environment.lineSequence().filter { it.isNotBlank() }.forEach { appendLine(it) }
+                if (s.environmentIssues.isEmpty()) {
+                    appendLine("配置检查: 正常")
+                } else {
+                    appendLine("配置检查: 发现 ${s.environmentIssues.size} 项")
+                    s.environmentIssues.forEach { appendLine("- $it") }
+                }
+            }
             appendLine()
             appendLine("最近 root 命令:")
             records.value.takeLast(10).forEach {
                 appendLine("[${it.trace}] code=${it.code} ${it.costMs}ms  ${it.command}")
+            }
+            if (s.branches.isNotBlank()) {
+                appendLine()
+                appendLine("策略枝干:")
+                s.branches.lineSequence().filter { it.isNotBlank() }.forEach { appendLine(it) }
             }
             if (s.rules.isNotBlank()) {
                 appendLine()

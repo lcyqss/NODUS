@@ -38,6 +38,17 @@ object ConfigCompiler {
         base: String,
         sections: ManagedSections,
         previousCustomRules: List<String> = emptyList(),
-        previousDomainRules: List<String> = emptyList()
-    ): String = ConfigDocument.compile(base, sections, previousCustomRules, previousDomainRules)
+        previousDomainRules: List<String> = emptyList(),
+        extraProxies: List<Map<String, Any?>> = emptyList(),
+        removeProxyNames: Set<String> = emptySet(),
+        poolAliasNames: List<String> = emptyList()
+    ): String = ConfigDocument.compile(
+        base,
+        sections,
+        previousCustomRules,
+        previousDomainRules,
+        extraProxies,
+        removeProxyNames,
+        poolAliasNames
+    )
 }

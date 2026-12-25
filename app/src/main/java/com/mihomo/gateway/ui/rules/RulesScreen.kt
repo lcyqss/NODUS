@@ -16,6 +16,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,8 +54,22 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
     var showAdd by remember { mutableStateOf(false) }
     var showSheet by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
+    var showSimulator by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<CustomRule?>(null) }
     val policyVm: DevicePolicyViewModel = viewModel()
+    val popTick by AppContainer.navigator.popToRootTick.collectAsState()
+    var handledPopTick by rememberSaveable { mutableIntStateOf(popTick) }
+    LaunchedEffect(popTick) {
+        if (popTick != handledPopTick) {
+            handledPopTick = popTick
+            section = 1
+            showAdd = false
+            showSheet = false
+            showTransfer = false
+            showSimulator = false
+            editingRule = null
+        }
+    }
 
     val invalidTargets = remember(state.custom, state.knownTargets) {
         if (state.knownTargets.isEmpty()) emptySet()
@@ -94,6 +109,11 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
             }
         } else {
             SummaryLine(state, invalidTargets.size)
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { showSimulator = true },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("规则命中测试") }
             if (state.mode != "rule") ModeWarning(state.mode)
 
             Spacer(Modifier.height(10.dp))
@@ -131,6 +151,7 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
                 CustomRulesList(
                     rules = state.custom,
                     conflicts = state.conflicts,
+                    conflictDetails = state.conflictDetails,
                     invalidTargets = invalidTargets,
                     onToggle = vm::setEnabled,
                     onMove = vm::move,
@@ -206,6 +227,16 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
                     )
                 )
             }
+        )
+    }
+
+    if (showSimulator) {
+        RuleHitSimulatorDialog(
+            ruleCount = state.builtIn.size,
+            onSimulate = { query, clientIp, clientMac ->
+                vm.simulatePath(query, clientIp, clientMac)
+            },
+            onDismiss = { showSimulator = false }
         )
     }
 }

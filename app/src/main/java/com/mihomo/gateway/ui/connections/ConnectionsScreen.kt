@@ -89,6 +89,9 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
     val autoCleanConfig by vm.autoCleanConfig.collectAsState()
     val message by vm.message.collectAsState()
     var aliasTarget by remember { mutableStateOf<DeviceSeen?>(null) }
+    var pendingDirect by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingClearDirect by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val directMacs by vm.directMacs.collectAsState()
 
     val neighborMap by vm.neighborMap.collectAsState()
     val deviceHistory by vm.deviceHistory.collectAsState()
@@ -101,7 +104,8 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
     }
     val macOf: (String) -> String = { ip -> neighborMap[ip]?.mac ?: "-" }
     val labelOf: (String) -> String = { ip ->
-        deviceHistory[ip]?.label ?: neighborMap[ip]?.hostname?.takeIf { it.isNotBlank() } ?: ip
+        if (ip.isBlank()) "未知设备"
+        else deviceHistory[ip]?.label ?: neighborMap[ip]?.hostname?.takeIf { it.isNotBlank() } ?: ip
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -344,12 +348,31 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        TextButton(
-                            onClick = {
-                                vm.setAlias(device, "")
-                                aliasTarget = null
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                onClick = {
+                                    vm.setAlias(device, "")
+                                    aliasTarget = null
+                                }
+                            ) { Text("清除别名") }
+                            if (isValidMac(device.mac)) {
+                                if (directMacs.contains(device.mac.lowercase())) {
+                                    TextButton(
+                                        onClick = {
+                                            pendingClearDirect = device.ip to device.mac
+                                            aliasTarget = null
+                                        }
+                                    ) { Text("取消直连设备") }
+                                } else {
+                                    TextButton(
+                                        onClick = {
+                                            pendingDirect = device.ip to device.mac
+                                            aliasTarget = null
+                                        }
+                                    ) { Text("设为直连设备") }
+                                }
                             }
-                        ) { Text("清除别名") }
+                        }
                     }
                 },
                 confirmButton = {
@@ -360,6 +383,50 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                 },
                 dismissButton = {
                     TextButton(onClick = { aliasTarget = null }) { Text("取消") }
+                }
+            )
+        }
+
+        pendingDirect?.let { (ip, mac) ->
+            AlertDialog(
+                onDismissRequest = { pendingDirect = null },
+                title = { Text("设为直连设备？") },
+                text = {
+                    Text(
+                        "将把 $ip（$mac）设为直连设备，该设备流量会绕过 NODUS 透明代理。\n\n" +
+                            "若该设备已有策略，原条件配置会保留，仅模式改为直连；可在「分流 → 设备策略」中修改或停用。"
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingDirect = null
+                        vm.makeDeviceDirect(ip, mac)
+                    }) { Text("设为直连") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDirect = null }) { Text("取消") }
+                }
+            )
+        }
+
+        pendingClearDirect?.let { (ip, mac) ->
+            AlertDialog(
+                onDismissRequest = { pendingClearDirect = null },
+                title = { Text("取消直连设备？") },
+                text = {
+                    Text(
+                        "将把 $ip（$mac）的设备策略从直连恢复为规则模式；" +
+                            "原有节点条件会保留，可在「分流 → 设备策略」中进一步调整或删除。"
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingClearDirect = null
+                        vm.clearDeviceDirect(ip, mac)
+                    }) { Text("取消直连") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingClearDirect = null }) { Text("保留直连") }
                 }
             )
         }
@@ -389,7 +456,10 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                 onClose = { id -> vm.close(id) },
                 macOf = macOf,
                 onQuickRule = { host, action -> vm.addQuickRule(host, action) },
-                onOpenDevicePolicy = { AppContainer.navigator.openRulesSection(0) }
+                onOpenDevicePolicy = { AppContainer.navigator.openRulesSection(0) },
+                onMakeDeviceDirect = { ip, mac -> pendingDirect = ip to mac },
+                directMacs = directMacs,
+                onCancelDirect = { ip, mac -> pendingClearDirect = ip to mac }
             )
 
             1 -> {
@@ -410,21 +480,28 @@ private fun ConnectionList(
     onClose: (String) -> Unit,
     macOf: (String) -> String,
     onQuickRule: (String, QuickRuleAction) -> Unit,
-    onOpenDevicePolicy: () -> Unit
+    onOpenDevicePolicy: () -> Unit,
+    onMakeDeviceDirect: (String, String) -> Unit,
+    directMacs: Set<String> = emptySet(),
+    onCancelDirect: (String, String) -> Unit = { _, _ -> }
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(connections, key = { it.id }) { conn ->
+            val mac = macOf(conn.sourceIP)
             ConnectionRow(
                 conn = conn,
                 expanded = expandedId == conn.id,
                 onToggle = { onToggle(conn.id) },
                 onClose = { onClose(conn.id) },
-                mac = macOf(conn.sourceIP),
+                mac = mac,
                 onQuickRule = onQuickRule,
-                onOpenDevicePolicy = onOpenDevicePolicy
+                onOpenDevicePolicy = onOpenDevicePolicy,
+                onMakeDeviceDirect = { mac -> onMakeDeviceDirect(conn.sourceIP, mac) },
+                isDirectDevice = mac.isNotBlank() && directMacs.contains(mac.lowercase()),
+                onCancelDirect = { mac -> onCancelDirect(conn.sourceIP, mac) }
             )
         }
     }
@@ -540,7 +617,7 @@ private fun TopologyTable(
                     )
                 }
                 Text(
-                    "${row.clientIp}:${row.clientPort} → ${row.proxy}  (${groupLabel(row.group)})",
+                    "${if (row.clientIp.isBlank()) "未知设备" else "${row.clientIp}:${row.clientPort}"} → ${row.proxy}  (${groupLabel(row.group)})",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -572,7 +649,10 @@ private fun ConnectionRow(
     onClose: () -> Unit,
     mac: String,
     onQuickRule: (String, QuickRuleAction) -> Unit,
-    onOpenDevicePolicy: () -> Unit
+    onOpenDevicePolicy: () -> Unit,
+    onMakeDeviceDirect: (String) -> Unit,
+    isDirectDevice: Boolean = false,
+    onCancelDirect: (String) -> Unit = {}
 ) {
     val shape = RoundedCornerShape(16.dp)
     Column(
@@ -601,7 +681,8 @@ private fun ConnectionRow(
                 )
                 Text(
                     buildString {
-                        append(conn.network)
+                        append(conn.policySource.ifBlank { "普通设备" })
+                        append(" · ").append(conn.network)
                         append(" · ").append(conn.rule.ifBlank { "-" })
                         append(" · ").append(conn.chains.joinToString(" → "))
                         if (conn.inactive) append(" · 空闲 ").append(formatIdle(conn.idleSeconds))
@@ -634,8 +715,13 @@ private fun ConnectionRow(
 
         if (expanded) {
             HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-            KeyValue("源地址", "${conn.sourceIP}:${conn.sourcePort}".trimEnd(':'))
+            KeyValue(
+                "源地址",
+                if (conn.sourceIP.isBlank()) "-"
+                else "${conn.sourceIP}:${conn.sourcePort}".trimEnd(':')
+            )
             KeyValue("MAC", mac)
+            KeyValue("策略来源", conn.policySource.ifBlank { "普通设备" })
             KeyValue("目标地址", conn.destinationIP.ifBlank { "-" })
             KeyValue("网络类型", conn.network)
             KeyValue("规则", buildString {
@@ -644,7 +730,7 @@ private fun ConnectionRow(
             })
             KeyValue("链路", conn.chains.joinToString(" → ").ifBlank { "-" })
             KeyValue("已持续", formatDuration(System.currentTimeMillis() - conn.start))
-            if (conn.host.isNotBlank()) {
+            if (conn.host.isNotBlank() || isValidMac(mac)) {
                 Spacer(Modifier.height(2.dp))
                 Row(
                     Modifier
@@ -654,14 +740,23 @@ private fun ConnectionRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        "快捷规则",
+                        "快捷操作",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    QuickRuleChip("直连") { onQuickRule(conn.host, QuickRuleAction.DIRECT) }
-                    QuickRuleChip("走代理") { onQuickRule(conn.host, QuickRuleAction.PROXY) }
-                    QuickRuleChip("拦截") { onQuickRule(conn.host, QuickRuleAction.REJECT) }
+                    if (conn.host.isNotBlank()) {
+                        QuickRuleChip("直连") { onQuickRule(conn.host, QuickRuleAction.DIRECT) }
+                        QuickRuleChip("走代理") { onQuickRule(conn.host, QuickRuleAction.PROXY) }
+                        QuickRuleChip("拦截") { onQuickRule(conn.host, QuickRuleAction.REJECT) }
+                    }
                     QuickRuleChip("设备策略") { onOpenDevicePolicy() }
+                    if (isValidMac(mac)) {
+                        if (isDirectDevice) {
+                            QuickRuleChip("取消直连设备") { onCancelDirect(mac) }
+                        } else {
+                            QuickRuleChip("设为直连设备") { onMakeDeviceDirect(mac) }
+                        }
+                    }
                 }
             }
         }
@@ -837,6 +932,9 @@ private fun formatIdle(seconds: Long): String = when {
     seconds < 3600 -> "${seconds / 60}m"
     else -> "${seconds / 3600}h${(seconds % 3600) / 60}m"
 }
+
+private fun isValidMac(raw: String): Boolean =
+    Regex("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$").matches(raw.trim())
 
 private fun groupLabel(group: String): String = when (group) {
     "DIRECT" -> "直连"

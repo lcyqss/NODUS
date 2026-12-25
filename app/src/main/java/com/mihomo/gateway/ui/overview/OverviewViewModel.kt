@@ -3,13 +3,16 @@ package com.mihomo.gateway.ui.overview
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.policy.ProxyCatalog
 import com.mihomo.gateway.data.repo.GatewayController
+import com.mihomo.gateway.data.store.BranchSnapshotStore
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.AppSettings
 import com.mihomo.gateway.model.AppUpdateInfo
 import com.mihomo.gateway.model.GatewayState
 import com.mihomo.gateway.model.ProxyNames
+import com.mihomo.gateway.model.SubscriptionCodec
 import com.mihomo.gateway.model.Traffic
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -33,10 +36,20 @@ data class OverviewStats(
     val downloadTotal: Long = 0
 )
 
+enum class OverviewIssueTarget { NODES, RULES, SETTINGS }
+
+data class OverviewIssue(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val target: OverviewIssueTarget
+)
+
 class OverviewViewModel(
     private val gateway: GatewayController = AppContainer.gateway,
     private val api: MihomoApi = AppContainer.api,
-    private val settings: SettingsStore = AppContainer.settings
+    private val settings: SettingsStore = AppContainer.settings,
+    private val branchSnapshots: BranchSnapshotStore = AppContainer.branchSnapshots
 ) : ViewModel() {
 
     val state: StateFlow<GatewayState> = gateway.state
@@ -82,6 +95,7 @@ class OverviewViewModel(
             viewModelScope.launch {
                 updateConnectionsStats()
                 loadCurrentNode()
+                refreshIssues()
             }
         }
     }
@@ -103,6 +117,9 @@ class OverviewViewModel(
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _issues = MutableStateFlow<List<OverviewIssue>>(emptyList())
+    val issues: StateFlow<List<OverviewIssue>> = _issues.asStateFlow()
 
     fun clearMessage() {
         _message.value = null
@@ -141,6 +158,7 @@ class OverviewViewModel(
             if (s.todayDate == trackedDay) {
                 _today.value = Traffic(s.todayUp, s.todayDown)
             }
+            refreshIssues()
         }
         viewModelScope.launch { loadCurrentNode() }
         viewModelScope.launch {
@@ -183,10 +201,77 @@ class OverviewViewModel(
         }
         viewModelScope.launch {
             while (isActive) {
-                if (visible) updateConnectionsStats()
+                if (visible) {
+                    updateConnectionsStats()
+                    refreshIssues()
+                }
                 delay(5000)
             }
         }
+    }
+
+    /** 汇总订阅、Provider 与策略枝干问题，供首页问题中心展示。 */
+    private suspend fun refreshIssues() {
+        val current = runCatching { settings.settings.first() }.getOrNull() ?: return
+        val profiles = SubscriptionCodec.decode(current.subscriptions)
+        val list = mutableListOf<OverviewIssue>()
+        val failedSubs = profiles.filter { it.lastError.isNotBlank() }
+        if (failedSubs.isNotEmpty()) {
+            list += OverviewIssue(
+                id = "sub-update",
+                title = "${failedSubs.size} 个订阅更新失败",
+                detail = "${failedSubs.first().name}：${failedSubs.first().lastError.take(60)}",
+                target = OverviewIssueTarget.NODES
+            )
+        }
+        val providerFailed = profiles.filter { it.providerError.isNotBlank() }
+        if (providerFailed.isNotEmpty()) {
+            list += OverviewIssue(
+                id = "provider",
+                title = "${providerFailed.size} 个订阅的 Provider 缓存异常",
+                detail = "${providerFailed.first().name}：${providerFailed.first().providerError.take(60)}",
+                target = OverviewIssueTarget.NODES
+            )
+        }
+        val now = System.currentTimeMillis()
+        val snapshots = runCatching { branchSnapshots.all() }.getOrDefault(emptyList())
+        val cooling = snapshots.filter { it.cooldownUntil > now }
+        if (cooling.isNotEmpty()) {
+            val first = cooling.first()
+            val kind = if (first.branchId.startsWith("dev:")) "设备策略" else "域名策略"
+            val title = when {
+                cooling.all { it.branchId.startsWith("dev:") } -> "${cooling.size} 个设备策略处于冷却"
+                cooling.all { it.branchId.startsWith("dom:") } -> "${cooling.size} 个域名策略处于冷却"
+                else -> "${cooling.size} 个策略枝干处于冷却"
+            }
+            list += OverviewIssue(
+                id = "branch-cooldown",
+                title = title,
+                detail = "${kind}刷新后仍无可用节点：${first.lastError.take(60)}",
+                target = OverviewIssueTarget.RULES
+            )
+        }
+        val pausedSources = profiles.count { !it.enabledAsNodeSource && it.id != current.templateId }
+        if (pausedSources > 0) {
+            list += OverviewIssue(
+                id = "paused-source",
+                title = "$pausedSources 个订阅已暂停节点池贡献",
+                detail = "可在订阅管理恢复节点源或保持暂停",
+                target = OverviewIssueTarget.NODES
+            )
+        }
+        val hasValidFallback = current.fallbackSubId.isNotBlank() &&
+            current.fallbackSubId != current.templateId &&
+            profiles.any { it.id == current.fallbackSubId }
+        if (current.autoFailover && profiles.isNotEmpty() && !hasValidFallback) {
+            list += OverviewIssue(
+                id = "failover-no-fallback",
+                title = "自动故障切换已开启但未设置默认备用",
+                detail = "请在订阅管理中将其它订阅设为默认备用，否则切换不会生效",
+                target = OverviewIssueTarget.NODES
+            )
+        }
+        _issues.value = list
     }
 
     private suspend fun updateConnectionsStats() {
@@ -265,9 +350,10 @@ class OverviewViewModel(
                         !it.name.startsWith("__dom_")
                 }
                 val nested = groups.filter { it.name != "GLOBAL" }.flatMap { it.all }.toSet()
-                // 顶层策略组：不被其他组引用的组（GLOBAL 除外）
+                // 顶层策略组：不被其他组引用的组（GLOBAL 除外）；优先顶层手动选择组
                 val topLevel = groups.filter { it.name !in nested && it.name != "GLOBAL" }
-                val start = topLevel.firstOrNull { !ProxyNames.isInfoNode(it.now.orEmpty()) }
+                val start = ProxyCatalog.primaryGroupName(groups)?.let { byName[it] }
+                    ?: topLevel.firstOrNull { !ProxyNames.isInfoNode(it.now.orEmpty()) }
                     ?: topLevel.firstOrNull()
                     ?: groups.firstOrNull { it.name == "自动选择" }
                     ?: groups.firstOrNull { it.name != "GLOBAL" }

@@ -2,11 +2,14 @@ package com.mihomo.gateway.data.config
 
 import com.mihomo.gateway.core.AppConfig
 import com.mihomo.gateway.core.ShellExecutor
+import com.mihomo.gateway.data.catalog.NodeCatalogRepository
+import com.mihomo.gateway.data.catalog.NodePool
 import com.mihomo.gateway.data.policy.DevicePolicyApplier
 import com.mihomo.gateway.data.policy.PolicyRuleCompiler
 import com.mihomo.gateway.data.policy.toPolicyRule
 import com.mihomo.gateway.data.policy.DomainPolicyApplier
 import com.mihomo.gateway.data.repo.RuleRepository
+import com.mihomo.gateway.data.store.BranchSnapshotStore
 import com.mihomo.gateway.data.store.RuleSnapshotStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +28,8 @@ class ConfigCoordinator(
     private val transaction: ConfigTransaction,
     private val snapshot: RuleSnapshotStore,
     private val domainSnapshot: RuleSnapshotStore,
+    private val nodeCatalog: NodeCatalogRepository,
+    private val branchSnapshots: BranchSnapshotStore,
     private val base: String = AppConfig.BASE_DIR
 ) {
 
@@ -55,6 +60,19 @@ class ConfigCoordinator(
             return Result.failure(it)
         }
 
+        val pool = nodeCatalog.snapshot()
+        val previousInjected = branchSnapshots.injectedProxyNames()
+        val originalNames = ConfigDocument.proxyNames(current) - previousInjected
+        val extraProxies = (pool.definitions.values.toList() + branchSnapshots.proxyDefinitions())
+            .filter { proxy ->
+                val name = proxy["name"]?.toString().orEmpty()
+                name.isNotBlank() && name !in originalNames
+            }
+            .distinctBy { it["name"]?.toString() }
+        val poolAliases = pool.nodes
+            .filter { it.subscriptionId != pool.templateSubscriptionId }
+            .map { it.name }
+            .filter { NodePool.isManagedAlias(it) }
         val compiled = ConfigCompiler.compile(
             base = current,
             sections = ManagedSections(
@@ -66,7 +84,10 @@ class ConfigCoordinator(
                 domainRules = domain.rules
             ),
             previousCustomRules = previousRules,
-            previousDomainRules = previousDomainRules
+            previousDomainRules = previousDomainRules,
+            extraProxies = extraProxies,
+            removeProxyNames = previousInjected,
+            poolAliasNames = poolAliases
         )
 
         val applied = transaction.mutate(
@@ -81,6 +102,9 @@ class ConfigCoordinator(
         if (applied.isFailure) {
             return Result.failure(applied.exceptionOrNull()!!)
         }
+        branchSnapshots.recordInjectedProxyNames(
+            extraProxies.mapNotNull { it["name"]?.toString() }.toSet()
+        )
 
         // 配置已提交/重载：先落新快照，后续副作用失败也不会在下次应用时重复注入规则
         val snapshotWritten = snapshot.write(ruleLines)

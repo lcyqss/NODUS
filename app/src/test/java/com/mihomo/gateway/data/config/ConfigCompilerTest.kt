@@ -136,4 +136,88 @@ class ConfigCompilerTest {
         assertFalse(out.contains("name: true"))
         assertFalse(out.contains("password: false"))
     }
+
+    @Test
+    fun `extra pool proxies are injected and replaced on recompile`() {
+        val pooled = mapOf(
+            "name" to "__nodus_pool_other_HK-01",
+            "type" to "ss",
+            "server" to "2.2.2.2",
+            "port" to 443,
+            "cipher" to "aes-128-gcm",
+            "password" to "p"
+        )
+        val once = ConfigCompiler.compile(base, ManagedSections(), extraProxies = listOf(pooled))
+        assertTrue(once.contains("__nodus_pool_other_HK-01"))
+        assertTrue(once.contains("name: a"))
+
+        val replacement = pooled + ("name" to "__nodus_pool_other_JP-01")
+        val twice = ConfigCompiler.compile(once, ManagedSections(), extraProxies = listOf(replacement))
+        assertFalse(twice.contains("__nodus_pool_other_HK-01"))
+        assertTrue(twice.contains("__nodus_pool_other_JP-01"))
+        assertTrue(twice.contains("name: a"))
+    }
+
+    @Test
+    fun `ordinary strategy groups get pool nodes and stale aliases are removed`() {
+        val baseWithGroups = """
+            proxy-groups:
+              - { name: PROXY, type: select, proxies: [AUTO, a] }
+              - { name: AUTO, type: url-test, proxies: [a] }
+              - { name: FB, type: fallback, proxies: [a] }
+              - { name: GROUPONLY, type: fallback, proxies: [AUTO] }
+            rules:
+              - MATCH,PROXY
+            proxies:
+              - { name: a, type: ss, server: 1.1.1.1, port: 1, cipher: aes-128-gcm, password: x }
+        """.trimIndent()
+        val alias = "__nodus_pool_other_HK-01"
+        val augmented = ConfigCompiler.compile(
+            baseWithGroups,
+            ManagedSections(),
+            poolAliasNames = listOf(alias)
+        )
+        val autoSection = augmented.substringAfter("name: AUTO").substringBefore("- { name: FB")
+        val fbSection = augmented.substringAfter("name: FB").substringBefore("- { name: GROUPONLY")
+        val selectSection = augmented.substringAfter("name: PROXY").substringBefore("name: AUTO")
+        val groupOnlySection = augmented.substringAfter("name: GROUPONLY").substringBefore("rules:")
+        assertTrue(autoSection.contains(alias))
+        assertTrue(fbSection.contains(alias))
+        assertTrue(selectSection.contains(alias))
+        assertFalse(groupOnlySection.contains(alias))
+
+        val cleaned = ConfigCompiler.compile(augmented, ManagedSections(), poolAliasNames = emptyList())
+        assertFalse(cleaned.contains(alias))
+    }
+
+    @Test
+    fun `previously injected original-name snapshot proxy can be removed and kept original wins`() {
+        val archivedOld = mapOf(
+            "name" to "OLD-NODE",
+            "type" to "ss",
+            "server" to "3.3.3.3",
+            "port" to 443,
+            "cipher" to "aes-128-gcm",
+            "password" to "p"
+        )
+        val first = ConfigCompiler.compile(base, ManagedSections(), extraProxies = listOf(archivedOld))
+        assertTrue(first.contains("OLD-NODE"))
+
+        val duplicateBase = mapOf(
+            "name" to "a",
+            "type" to "ss",
+            "server" to "9.9.9.9",
+            "port" to 443,
+            "cipher" to "aes-128-gcm",
+            "password" to "p"
+        )
+        val second = ConfigCompiler.compile(
+            first,
+            ManagedSections(),
+            extraProxies = listOf(archivedOld, duplicateBase),
+            removeProxyNames = setOf("OLD-NODE")
+        )
+        assertTrue(second.contains("OLD-NODE"))
+        assertEquals(1, Regex("name: a\\b").findAll(second).count())
+    }
 }

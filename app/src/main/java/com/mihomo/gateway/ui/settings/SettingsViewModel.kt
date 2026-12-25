@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import com.mihomo.gateway.data.repo.RuleRepository
+import com.mihomo.gateway.data.store.HealthHistoryRecord
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.store.UpdateHistoryRecord
 import com.mihomo.gateway.di.AppContainer
@@ -40,6 +41,42 @@ class SettingsViewModel(
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _missingRestored = MutableStateFlow<List<String>>(emptyList())
+    val missingRestored: StateFlow<List<String>> = _missingRestored.asStateFlow()
+
+    fun dismissMissingRestored() {
+        _missingRestored.value = emptyList()
+    }
+
+    /** 恢复备份后，一键重新下载缺失缓存的订阅并重新应用配置。 */
+    fun redownloadMissingRestored() {
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            val before = runCatching { profiles.missingCacheProfiles() }.getOrDefault(emptyList())
+            if (before.isEmpty()) {
+                _missingRestored.value = emptyList()
+                _message.value = "当前没有缺失缓存的订阅"
+                _busy.value = false
+                return@launch
+            }
+            val result = runCatching { profiles.redownloadMissingCaches() }.getOrNull()
+            val restored = result?.getOrNull() ?: 0
+            if (restored > 0) {
+                runCatching { configCoordinator.apply("恢复缺失订阅") }
+            }
+            val remaining = runCatching { profiles.missingCacheProfiles() }.getOrDefault(emptyList())
+            _missingRestored.value = remaining.map { it.name }
+            _message.value = when {
+                result?.isFailure == true ->
+                    "重新下载失败: ${result.exceptionOrNull()?.message}"
+                remaining.isEmpty() -> "已重新下载 $restored 个缺失订阅"
+                else -> "已重新下载 $restored 个订阅，仍有 ${remaining.size} 个缺失缓存"
+            }
+            _busy.value = false
+        }
+    }
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -121,6 +158,13 @@ class SettingsViewModel(
         _history.value = runCatching { AppContainer.updateHistory.all() }.getOrDefault(emptyList())
     }
 
+    private val _healthHistory = MutableStateFlow<List<HealthHistoryRecord>>(emptyList())
+    val healthHistory: StateFlow<List<HealthHistoryRecord>> = _healthHistory.asStateFlow()
+
+    fun refreshHealthHistory() {
+        _healthHistory.value = runCatching { AppContainer.healthHistory.all() }.getOrDefault(emptyList())
+    }
+
     init {
         refreshHistory()
         viewModelScope.launch {
@@ -147,8 +191,9 @@ class SettingsViewModel(
 
     fun refreshHealth() {
         viewModelScope.launch {
+            val now = System.currentTimeMillis()
             if (!gateway.state.value.running) {
-                _health.value = HealthReport(
+                val report = HealthReport(
                     dns = false,
                     ports = false,
                     proxy = false,
@@ -158,17 +203,40 @@ class SettingsViewModel(
                     rules = false,
                     detail = "网关未运行"
                 )
-                store.update { it.copy(lastHealthAt = System.currentTimeMillis(), lastHealthOk = false) }
+                _health.value = report
+                store.update {
+                    it.copy(
+                        lastHealthAt = now,
+                        lastHealthOk = false,
+                        lastHealthHasGateway = true,
+                        lastHealthDetail = report.detail
+                    )
+                }
+                AppContainer.healthHistory.add(
+                    HealthHistoryRecord(now, ok = false, hasGateway = true, detail = report.detail)
+                )
+                refreshHealthHistory()
                 return@launch
             }
-            val report = healthChecker.check(settings.value.ipv6Gateway)
+            val report = healthChecker.check(settings.value.ipv6Gateway, settings.value.udpProxy)
             _health.value = report
             store.update {
                 it.copy(
-                    lastHealthAt = System.currentTimeMillis(),
-                    lastHealthOk = report.ok
+                    lastHealthAt = now,
+                    lastHealthOk = report.ok,
+                    lastHealthHasGateway = report.hasGateway,
+                    lastHealthDetail = report.detail.take(200)
                 )
             }
+            AppContainer.healthHistory.add(
+                HealthHistoryRecord(
+                    now,
+                    ok = report.ok,
+                    hasGateway = report.hasGateway,
+                    detail = report.detail.take(200)
+                )
+            )
+            refreshHealthHistory()
         }
     }
 
@@ -332,7 +400,17 @@ class SettingsViewModel(
                 backup.settings?.let { s ->
                     val current = settings.value
                     val restoredSubs = s.subscriptions ?: current.subscriptions
-                    val activeId = s.activeSubId ?: current.activeSubId
+                    val restoredIds = com.mihomo.gateway.model.SubscriptionCodec
+                        .decode(restoredSubs)
+                        .map { it.id }
+                        .toSet()
+                    val activeId = (s.templateSubId ?: s.activeSubId ?: current.templateId)
+                        .takeIf { it.isNotBlank() && it in restoredIds }
+                        ?: current.templateId.takeIf { it in restoredIds }
+                        ?: restoredIds.firstOrNull().orEmpty()
+                    val fallbackId = (s.fallbackSubId ?: current.fallbackSubId)
+                        .takeIf { it.isNotBlank() && it != activeId && it in restoredIds }
+                        .orEmpty()
                     val activeName = BackupCodec.activeSubName(
                         restoredSubs,
                         activeId,
@@ -350,6 +428,9 @@ class SettingsViewModel(
                             subName = activeName,
                             subscriptions = restoredSubs,
                             activeSubId = activeId,
+                            templateSubId = activeId,
+                            fallbackSubId = fallbackId,
+                            autoFailover = s.autoFailover ?: c.autoFailover,
                             ipMode = s.ipMode
                                 ?.let { raw -> runCatching { IpMode.valueOf(raw) }.getOrNull() }
                                 ?: c.ipMode,
@@ -395,10 +476,12 @@ class SettingsViewModel(
                 }
 
                 // 恢复后把地址族 / IPv6 拦截真正应用到网关
-                val restored = settings.value
+                // 注意：settings 是 stateIn 镜像，store.update 后立刻读 settings.value 可能仍是旧值；
+                // 这里直接从 SettingsStore 读取刚写入的状态，否则会用旧订阅/旧开关覆盖恢复结果。
+                val restored = store.settings.first()
                 val activeProfile = com.mihomo.gateway.model.SubscriptionCodec
                     .decode(restored.subscriptions)
-                    .firstOrNull { it.id == restored.activeSubId }
+                    .firstOrNull { it.id == restored.templateId }
                 if (activeProfile != null) {
                     profiles.switchTo(activeProfile)
                         .onFailure { throw IllegalStateException("订阅恢复失败: ${it.message}") }
@@ -440,17 +523,26 @@ class SettingsViewModel(
                 if (backup.settings?.runtimeMode == null) {
                     _runtimeMode.value = restored.runtimeMode
                 }
+                runCatching { AppContainer.policyRefresh.pruneOrphanSnapshots() }
                 configCoordinator.apply("配置恢复")
                     .onFailure { throw IllegalStateException("配置恢复后应用失败: ${it.message}") }
             }
             if (result.isFailure) {
                 // 失败时以实际 gateway.conf 为准同步回来，避免界面显示已恢复但实际未生效
                 syncFromConf()
+                _message.value = "恢复失败: ${result.exceptionOrNull()?.message}"
+            } else {
+                val missing = runCatching { profiles.missingCacheProfiles() }.getOrDefault(emptyList())
+                _missingRestored.value = missing.map { it.name }
+                val subCount = runCatching {
+                    com.mihomo.gateway.model.SubscriptionCodec
+                        .decode(store.settings.first().subscriptions).size
+                }.getOrDefault(0)
+                val ruleCount = runCatching { ruleRepository.rules.value.size }.getOrDefault(0)
+                _message.value = "配置已恢复：$subCount 个订阅 / $ruleCount 条自定义规则" +
+                    if (missing.isNotEmpty()) "；${missing.size} 个订阅缺少缓存，可立即重新下载"
+                    else "；订阅缓存完整"
             }
-            _message.value = result.fold(
-                onSuccess = { "配置已恢复" },
-                onFailure = { "恢复失败: ${it.message}" }
-            )
             _busy.value = false
         }
     }

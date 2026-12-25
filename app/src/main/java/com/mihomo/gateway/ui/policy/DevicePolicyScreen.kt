@@ -61,6 +61,7 @@ import com.mihomo.gateway.model.DeviceSelector
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
 import com.mihomo.gateway.ui.components.BottomMessage
+import com.mihomo.gateway.ui.components.branchStatusSummary
 import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
 import com.mihomo.gateway.ui.components.PolicyCard as SharedPolicyCard
 import com.mihomo.gateway.ui.components.PolicyCountChip
@@ -147,6 +148,8 @@ fun DevicePolicyScreen(
                 onSaveTemplate = { name, expr -> vm.saveTemplate(name, expr) },
                 onDeleteTemplate = { vm.deleteTemplate(it) },
                 onBack = { editing = null },
+                branchStatus = runtime.firstOrNull { it.policy.id == draft.id }?.branchStatus,
+                onRefreshBranch = { vm.refreshBranch(draft.id) },
                 onSave = {
                     editing = null
                     vm.save(it)
@@ -524,10 +527,13 @@ private fun DevicePolicyCard(
         runtime?.let { rt ->
             if (rt.ip != null) append(" · ").append(rt.ip)
             if (rt.ipv6 != null) append(" · ").append(rt.ipv6)
-            append(" · 主 ").append(rt.primaryNodes.size).append(" / 回落 ").append(rt.fallbackNodes.size).append(" 节点")
+            append(" · 当前池命中 主 ").append(rt.primaryNodes.size).append(" / 回落 ").append(rt.fallbackNodes.size)
         }
         if (policy.maxDelayMs > 0) append(" · ≤").append(policy.maxDelayMs).append("ms")
         if (policy.scheduleIntervalSec > 0) append(" · 间隔 ").append(policy.scheduleIntervalSec).append("s")
+        runtime?.branchStatus?.let { status ->
+            append(" · ").append(branchStatusSummary(status))
+        }
     }
     SharedPolicyCard(
         title = policy.label.ifBlank { policy.mac.ifBlank { "未选择设备" } },
@@ -538,7 +544,7 @@ private fun DevicePolicyCard(
         onClick = onClick,
         badge = if (duplicate) "重复 MAC" else null,
         badgeIsError = duplicate,
-        warning = runtime?.error,
+        warning = runtime?.error ?: runtime?.branchStatus?.lastError?.takeIf { it.isNotBlank() },
         switch = { checked, onChange -> TinySwitch(checked, onChange) }
     )
 }

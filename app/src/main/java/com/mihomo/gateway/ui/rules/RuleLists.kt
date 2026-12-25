@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.model.CustomRule
 import com.mihomo.gateway.model.RuleInfo
 import com.mihomo.gateway.model.RuleKind
+import com.mihomo.gateway.model.displayRuleType
+import com.mihomo.gateway.model.normalizeRuleType
 import com.mihomo.gateway.ui.components.EmptyState
 import com.mihomo.gateway.ui.components.SearchBar
 import com.mihomo.gateway.ui.icons.GwIcon
@@ -57,6 +59,7 @@ import com.mihomo.gateway.ui.theme.warningColor
 internal fun CustomRulesList(
     rules: List<CustomRule>,
     conflicts: Set<String>,
+    conflictDetails: Map<String, String> = emptyMap(),
     invalidTargets: Set<String> = emptySet(),
     onToggle: (CustomRule, Boolean) -> Unit,
     onMove: (String, Boolean) -> Unit,
@@ -84,8 +87,36 @@ internal fun CustomRulesList(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 12.dp)
     ) {
+        if (conflicts.isNotEmpty()) {
+            item(key = "conflicts-banner") {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(warningColor().copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        "与订阅规则重复 ${conflicts.size} 条（自定义规则在前，会优先生效）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = warningColor()
+                    )
+                    rules.filter { it.key() in conflicts }.forEach { rule ->
+                        val detail = conflictDetails[rule.key()]
+                        Text(
+                            "· ${rule.kind.wire},${rule.value},${rule.target}" +
+                                if (detail.isNullOrBlank()) "" else " ↔ 订阅 $detail",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
         items(rules, key = { it.id }) { rule ->
-            val conflict = conflicts.contains(rule.key().uppercase())
+            val conflict = conflicts.contains(rule.key())
             val invalidTarget = rule.id in invalidTargets
             val dragging = draggingId == rule.id
             Row(
@@ -251,23 +282,27 @@ private fun kindColor(kind: RuleKind): Color = when (kind) {
 }
 
 @Composable
-private fun ruleTypeColor(type: String): Color = when {
-    type.contains("SRC", true) -> MaterialTheme.colorScheme.tertiary
-    type.contains("IP-CIDR", true) -> MaterialTheme.colorScheme.secondary
-    else -> MaterialTheme.colorScheme.primary
+private fun ruleTypeColor(type: String): Color {
+    val normalized = normalizeRuleType(type)
+    return when {
+        normalized.startsWith("SRCIP") -> MaterialTheme.colorScheme.tertiary
+        normalized.startsWith("IPCIDR") -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.primary
+    }
 }
 
 @Composable
 internal fun BuiltInRulesList(rules: List<RuleInfo>) {
     var query by rememberSaveable { mutableStateOf("") }
     var typeFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    val types = remember(rules) { rules.map { it.type }.distinct() }
+    val types = remember(rules) { rules.map { displayRuleType(it.type) }.distinct() }
     val filtered = remember(rules, query, typeFilter) {
         rules.filter { rule ->
-            (typeFilter == null || rule.type == typeFilter) &&
+            (typeFilter == null || displayRuleType(rule.type) == typeFilter) &&
                 (query.isBlank() ||
                     rule.payload.contains(query, true) ||
-                    rule.proxy.contains(query, true))
+                    rule.proxy.contains(query, true) ||
+                    displayRuleType(rule.type).contains(query, true))
         }
     }
 
@@ -334,7 +369,7 @@ internal fun BuiltInRulesList(rules: List<RuleInfo>) {
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                RuleTag(rule.type, ruleTypeColor(rule.type))
+                RuleTag(displayRuleType(rule.type), ruleTypeColor(rule.type))
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text(

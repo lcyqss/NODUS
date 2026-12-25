@@ -233,13 +233,21 @@ class MihomoApiImpl(
         while (keys.hasNext()) {
             val key = keys.next()
             val p = providers.optJSONObject(key) ?: continue
+            val proxyArray = p.optJSONArray("proxies")
+            val proxyNames = if (proxyArray == null) emptyList() else {
+                (0 until proxyArray.length()).mapNotNull { index ->
+                    proxyArray.optJSONObject(index)?.optString("name")?.takeIf { it.isNotBlank() }
+                        ?: proxyArray.optString(index).takeIf { it.isNotBlank() }
+                }
+            }
             list += ProviderInfo(
                 name = p.optString("name").ifBlank { key },
                 type = p.optString("type"),
                 vehicleType = p.optString("vehicleType"),
-                nodeCount = p.optJSONArray("proxies")?.length() ?: 0,
+                nodeCount = proxyArray?.length() ?: 0,
                 updatedAt = p.optString("updatedAt"),
-                testUrl = p.optString("testUrl")
+                testUrl = p.optString("testUrl"),
+                proxyNames = proxyNames
             )
         }
         list

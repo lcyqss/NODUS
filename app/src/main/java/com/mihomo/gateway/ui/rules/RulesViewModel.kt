@@ -2,18 +2,26 @@ package com.mihomo.gateway.ui.rules
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mihomo.gateway.core.NeighborResolver
 import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.backup.RuleExportCodec
 import com.mihomo.gateway.data.config.ConfigCoordinator
+import com.mihomo.gateway.data.policy.PolicyPathResult
+import com.mihomo.gateway.data.policy.PolicyPathSimulator
 import com.mihomo.gateway.data.policy.ProxyCatalog
 import com.mihomo.gateway.data.repo.RuleRepository
+import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.CustomRule
+import com.mihomo.gateway.model.DevicePolicyCodec
+import com.mihomo.gateway.model.DomainPolicyCodec
 import com.mihomo.gateway.model.RuleInfo
 import com.mihomo.gateway.model.RuleKind
+import com.mihomo.gateway.model.ruleMatchKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private val HIDDEN_TARGETS = setOf("COMPATIBLE", "PASS", "PASS-RULE", "REJECT-DROP")
@@ -22,6 +30,8 @@ data class RulesUiState(
     val builtIn: List<RuleInfo> = emptyList(),
     val custom: List<CustomRule> = emptyList(),
     val conflicts: Set<String> = emptySet(),
+    /** 重复规则 key → 订阅/域名策略中的匹配描述。 */
+    val conflictDetails: Map<String, String> = emptyMap(),
     val targets: List<String> = emptyList(),
     /** 当前订阅实际可用的全部策略目标（含未进入选择器截断列表的节点）；内核不可用时为空。 */
     val knownTargets: Set<String> = emptySet(),
@@ -37,7 +47,9 @@ data class RulesUiState(
 class RulesViewModel(
     private val api: MihomoApi = AppContainer.api,
     private val ruleRepository: RuleRepository = AppContainer.rules,
-    private val configCoordinator: ConfigCoordinator = AppContainer.configCoordinator
+    private val configCoordinator: ConfigCoordinator = AppContainer.configCoordinator,
+    private val settings: SettingsStore = AppContainer.settings,
+    private val neighbors: NeighborResolver = AppContainer.neighbors
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(RulesUiState())
@@ -94,7 +106,8 @@ class RulesViewModel(
                 }
             }
             val mode = api.configs().getOrNull()?.mode ?: "rule"
-            val conflicts = ruleRepository.conflicts()
+            val conflictDetails = ruleRepository.conflictDetails()
+            val conflicts = conflictDetails.keys
             val appliedLines = ruleRepository.appliedRuleLines()
             val enabledLines = ruleRepository.rules.value
                 .filter { it.enabled }
@@ -105,6 +118,7 @@ class RulesViewModel(
                 builtIn = builtIn,
                 custom = ruleRepository.rules.value,
                 conflicts = conflicts,
+                conflictDetails = conflictDetails,
                 targets = targets,
                 knownTargets = knownTargets,
                 mode = mode,
@@ -114,9 +128,41 @@ class RulesViewModel(
         }
     }
 
+    /**
+     * 结合已加载的最终规则与当前设备/域名策略模拟完整路径。
+     * 若只填写客户端 IP 而未填写 MAC，会尝试从邻居表解析 MAC 以匹配设备策略。
+     */
+    suspend fun simulatePath(query: String, clientIp: String, clientMac: String): PolicyPathResult {
+        val current = runCatching { settings.settings.first() }.getOrNull()
+        val devicePolicies = current?.let { DevicePolicyCodec.decode(it.devicePolicies) }.orEmpty()
+        val domainPolicies = current?.let { DomainPolicyCodec.decode(it.domainPolicies) }.orEmpty()
+        val mac = clientMac.trim().ifBlank {
+            val ip = clientIp.trim()
+            if (ip.isEmpty()) ""
+            else runCatching { neighbors.resolve()[ip]?.mac.orEmpty() }.getOrDefault("")
+        }
+        return PolicyPathSimulator.simulate(
+            query = query,
+            clientIp = clientIp,
+            clientMac = mac,
+            rules = _state.value.builtIn,
+            devicePolicies = devicePolicies,
+            domainPolicies = domainPolicies
+        )
+    }
+
     fun add(kind: RuleKind, value: String, target: String, noResolve: Boolean): Result<Unit> =
         ruleRepository.add(kind, value, target, noResolve)
-            .onSuccess { _state.value = _state.value.copy(message = "已添加，记得点右上角「应用」") }
+            .onSuccess {
+                val key = ruleMatchKey(kind.wire, value.trim())
+                viewModelScope.launch {
+                    val duplicate = runCatching { ruleRepository.conflictDetails()[key] }.getOrNull()
+                    _state.value = _state.value.copy(
+                        message = "已添加，记得点右上角「应用」" +
+                            if (duplicate != null) "；与订阅规则重复：$duplicate" else ""
+                    )
+                }
+            }
             .onFailure { _state.value = _state.value.copy(message = "添加失败: ${it.message}") }
 
     fun exportRules(): String = RuleExportCodec.encode(ruleRepository.rules.value)
@@ -153,14 +199,24 @@ class RulesViewModel(
         val added = if (replace) imported.size else next.size - existing.size
         val known = _state.value.knownTargets
         val invalid = if (known.isEmpty()) 0 else imported.count { it.target !in known }
-        _state.value = _state.value.copy(
-            message = buildString {
-                append(if (replace) "已覆盖导入 $added 条规则" else "已追加导入 $added 条规则")
-                if (decoded.skipped > 0) append("，跳过无效 ${decoded.skipped} 条")
-                if (invalid > 0) append("；$invalid 条目标策略当前不存在")
-                append("，记得点右上角「应用」")
-            }
-        )
+        val baseMessage = buildString {
+            append(if (replace) "已覆盖导入 $added 条规则" else "已追加导入 $added 条规则")
+            if (decoded.skipped > 0) append("，跳过无效 ${decoded.skipped} 条")
+            if (invalid > 0) append("；$invalid 条目标策略当前不存在")
+            append("，记得点右上角「应用」")
+        }
+        _state.value = _state.value.copy(message = baseMessage)
+        viewModelScope.launch {
+            val details = runCatching { ruleRepository.conflictDetails() }.getOrDefault(emptyMap())
+            val activeKeys = ruleRepository.rules.value.map { it.key() }.toSet()
+            val relevant = details.filterKeys { it in activeKeys }
+            _state.value = _state.value.copy(
+                conflicts = relevant.keys,
+                conflictDetails = relevant,
+                message = baseMessage +
+                    if (relevant.isNotEmpty()) "；${relevant.size} 条与订阅规则重复" else ""
+            )
+        }
     }
 
     fun addTemplate(name: String) {
@@ -239,16 +295,18 @@ class RulesViewModel(
     fun apply() {
         if (_state.value.applying) return
         viewModelScope.launch {
+            val snapshot = ruleRepository.rules.value
             _state.value = _state.value.copy(applying = true, message = null)
             // 规则、设备子规则、域名策略一次编译/写入/reload
             val result = configCoordinator.apply("自定义规则")
             if (result.isSuccess) {
-                appliedSnapshot = ruleRepository.rules.value
+                appliedSnapshot = snapshot
             }
-            val conflicts = ruleRepository.conflicts()
+            val conflictDetails = ruleRepository.conflictDetails()
+            val conflicts = conflictDetails.keys
             val ok = result.isSuccess
             val message = if (ok) {
-                val count = appliedSnapshot.count { it.enabled }
+                val count = snapshot.count { it.enabled }
                 val commit = result.getOrNull()
                 when (commit) {
                     is com.mihomo.gateway.data.config.ConfigCommit.Applied ->
@@ -260,11 +318,17 @@ class RulesViewModel(
             } else {
                 "应用失败: ${result.exceptionOrNull()?.message}"
             }
-            _state.value = _state.value.copy(
+            // 应用后刷新内核最终规则，供「订阅规则」列表与规则命中测试立即使用新顺序
+            val refreshedBuiltIn = if (ok) api.rules().getOrNull() else null
+            val current = _state.value
+            _state.value = current.copy(
                 applying = false,
-                dirty = if (ok) false else _state.value.dirty,
+                // 若应用期间又改了规则，应继续保持待应用状态，避免误显示已生效
+                dirty = current.custom != appliedSnapshot,
                 message = message,
-                conflicts = conflicts
+                conflicts = conflicts,
+                conflictDetails = conflictDetails,
+                builtIn = refreshedBuiltIn ?: current.builtIn
             )
         }
     }

@@ -5,10 +5,12 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -119,6 +121,51 @@ fun DiagnosticsScreen(
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("网络与配置检查", style = MaterialTheme.typography.titleMedium)
+                if (state.environment.isBlank()) {
+                    Text("加载中…", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(
+                        state.environment,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    if (state.environmentIssues.isEmpty()) {
+                        Text(
+                            "配置检查：正常",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        state.environmentIssues.forEach { issue ->
+                            Text(
+                                "配置异常：$issue",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("策略枝干快照", style = MaterialTheme.typography.titleMedium)
+                if (state.branches.isBlank()) {
+                    Text("加载中…", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(
+                        state.branches,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("客户端 IPv6（普通设备）", style = MaterialTheme.typography.titleMedium)
                 val ipv6 = clientIpv6
                 if (ipv6 == null) {
@@ -167,15 +214,30 @@ fun DiagnosticsScreen(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("最近 root 命令", style = MaterialTheme.typography.titleMedium)
-                if (records.isEmpty()) {
-                    Text("暂无记录", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    records.takeLast(8).reversed().forEach {
-                        Text(
-                            "[${it.trace}] code=${it.code} ${it.costMs}ms\n${it.command}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace
-                        )
+                val recent = records.takeLast(8).reversed()
+                val logScroll = rememberScrollState()
+                // 新命令随时可能写入：固定高度并在顶部滚动，避免下方操作按钮随刷新跳动导致误触
+                LaunchedEffect(recent.firstOrNull()?.trace) {
+                    logScroll.scrollTo(0)
+                }
+                Box(Modifier.fillMaxWidth().height(136.dp)) {
+                    if (recent.isEmpty()) {
+                        Text("暂无记录", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(logScroll),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            recent.forEach {
+                                Text(
+                                    "[${it.trace}] code=${it.code} ${it.costMs}ms\n${it.command}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
                     }
                 }
             }

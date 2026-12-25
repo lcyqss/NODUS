@@ -9,6 +9,10 @@ import com.mihomo.gateway.data.catalog.DeviceTarget
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.data.catalog.NodeInfo
 import com.mihomo.gateway.data.config.DeviceContribution
+import com.mihomo.gateway.data.store.BranchIds
+import com.mihomo.gateway.data.store.BranchNode
+import com.mihomo.gateway.data.store.BranchSnapshot
+import com.mihomo.gateway.data.store.BranchSnapshotStore
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.model.NodeTag
@@ -38,7 +42,8 @@ data class PolicyRuntime(
     val primaryNodes: List<NodeInfo>,
     val fallbackNodes: List<NodeInfo>,
     val targetGroup: String?,
-    val error: String?
+    val error: String?,
+    val branchStatus: BranchSnapshot? = null
 )
 
 /** 供 ConfigCompiler 生成设备配置片段。 */
@@ -72,11 +77,28 @@ interface DevicePolicyRepository : DevicePolicyApplier {
     /** 按延迟阈值切换优先/回落组（仅 maxDelayMs > 0 的策略）。 */
     suspend fun evaluateRouting(): Result<Int>
 
+    /** 只刷新指定设备策略的枝干节点快照，不影响其他策略。 */
+    suspend fun refreshBranchSnapshot(policyId: String): Result<Int>
+
     /** 设备 IP 变化（DHCP 续租/重连）时自动重建规则；无变化返回 false。 */
     suspend fun ipSyncNeeded(): Result<Boolean>
 }
 
 private val IPV4 = Regex("""^(\d{1,3}\.){3}\d{1,3}$""")
+
+/**
+ * 保存设备策略：同一 MAC 只保留一条；编辑已有策略（或改到另一已存在 MAC）时保持原列表位置，
+ * 避免编辑保存后卡片突然跳到列表末尾。新增策略追加到末尾。
+ */
+internal fun mergeDevicePolicy(current: List<DevicePolicy>, policy: DevicePolicy): List<DevicePolicy> {
+    val anchor = current.indexOfFirst { it.id == policy.id }
+        .takeIf { it >= 0 }
+        ?: current.indexOfFirst { it.mac.equals(policy.mac, true) }.takeIf { it >= 0 }
+    val remaining = current.filterNot { it.id == policy.id || it.mac.equals(policy.mac, true) }
+    if (anchor == null) return remaining + policy
+    val insertAt = anchor.coerceIn(0, remaining.size)
+    return remaining.toMutableList().apply { add(insertAt, policy) }
+}
 
 class DevicePolicyRepositoryImpl(
     private val context: Context,
@@ -87,6 +109,7 @@ class DevicePolicyRepositoryImpl(
     private val shell: ShellExecutor,
     private val api: MihomoApi,
     private val selectorEvaluator: SelectorEvaluator,
+    private val branchStore: BranchSnapshotStore,
     private val base: String = AppConfig.BASE_DIR
 ) : DevicePolicyRepository {
 
@@ -125,7 +148,8 @@ class DevicePolicyRepositoryImpl(
         val current = settings.settings.first()
         val policies = DevicePolicyCodec.decode(current.devicePolicies)
         if (policies.isEmpty()) return@withContext emptyList()
-        val allNodes = catalog.nodes()
+        val pool = catalog.snapshot()
+        val allNodes = pool.nodes
         val allTags = tagRepository.allTags(allNodes)
         val knownTagIds = allTags.map { it.id }.toSet()
         val neighborsByMac = neighbors.resolve().values
@@ -135,21 +159,14 @@ class DevicePolicyRepositoryImpl(
             // 内置类型标签由当前节点类型动态生成；订阅里暂时没有该类型时视为空匹配，而不是标签被删
             val missingTag = (exprIds(policy.primary.expr) + exprIds(policy.fallback.expr))
                 .any { tagId -> tagId !in knownTagIds && !tagId.startsWith("__type_") }
-            val primary = allNodes.filter { node ->
-                !ProxyCatalog.isInfoNode(node.name) &&
-                    tagRepository.matches(allTags, policy.primary.expr, node)
-            }
-            val fallback = if (policy.fallback.expr == null) emptyList() else allNodes.filter { node ->
-                !ProxyCatalog.isInfoNode(node.name) &&
-                    tagRepository.matches(allTags, policy.fallback.expr, node)
-            }
+            val (primary, fallback) = resolveBranchNodes(policy, allNodes, allTags, pool)
             val neighborIps = neighborsByMac[policy.mac.lowercase()].orEmpty().map { it.ip }
             val ip = pickIp(neighborIps)
             val ipv6s = pickIpv6All(neighborIps)
             val ipv6 = ipv6s.firstOrNull()
             val error = when {
                 !policy.enabled -> null
-                allNodes.isEmpty() && current.activeSubId.isBlank() -> "尚未选择订阅"
+                allNodes.isEmpty() && current.templateId.isBlank() -> "尚未选择订阅"
                 allNodes.isEmpty() -> "订阅节点未加载，请在订阅管理更新"
                 missingTag -> "引用的标签已被删除"
                 policy.mode != DeviceRoutingMode.DIRECT &&
@@ -166,24 +183,91 @@ class DevicePolicyRepositoryImpl(
                 targetGroup = if (error == null && policy.mode != DeviceRoutingMode.DIRECT) {
                     groupTarget(policy, primary, fallback)
                 } else null,
-                error = error
+                error = error,
+                branchStatus = branchStore.get(BranchIds.device(policy.id))
             )
         }
     }
 
+    private fun branchSignature(policy: DevicePolicy): String =
+        "${policy.mode}|${policy.primary}|${policy.fallback}|${policy.maxDelayMs}|${policy.enabled}"
+
+    /**
+     * 枝干节点解析：签名未变时沿用已应用快照，只有新策略或策略条件变化时才从主干池重新解析。
+     * 这样其他订阅更新主干节点不会自动改写现有设备策略的节点集合。
+     */
+    private fun resolveBranchNodes(
+        policy: DevicePolicy,
+        allNodes: List<NodeInfo>,
+        allTags: List<NodeTag>,
+        pool: com.mihomo.gateway.data.catalog.NodePoolSnapshot
+    ): Pair<List<NodeInfo>, List<NodeInfo>> {
+        if (policy.mode == DeviceRoutingMode.DIRECT) {
+            return emptyList<NodeInfo>() to emptyList()
+        }
+        val signature = branchSignature(policy)
+        val branchId = BranchIds.device(policy.id)
+        val existing = branchStore.get(branchId)
+        if (existing != null && existing.signature == signature) {
+            return existing.primary.map { it.toNodeInfo() } to existing.fallback.map { it.toNodeInfo() }
+        }
+        val primary = matchBranchNodes(allNodes, allTags, policy.primary)
+        val fallback = if (policy.fallback.expr == null) emptyList() else {
+            matchBranchNodes(allNodes, allTags, policy.fallback)
+        }
+        // 节点池尚未加载时不要写入空快照，避免后续加载后仍被固定为空
+        if (allNodes.isNotEmpty()) {
+            branchStore.save(
+                BranchSnapshot(
+                    branchId = branchId,
+                    signature = signature,
+                    poolRevision = pool.revision,
+                    primary = primary.map { it.toBranchNode(pool.definitions) },
+                    fallback = fallback.map { it.toBranchNode(pool.definitions) },
+                    updatedAt = System.currentTimeMillis(),
+                    lastRefreshAt = existing?.lastRefreshAt ?: 0L,
+                    cooldownUntil = 0L,
+                    refreshAttempts = 0
+                )
+            )
+        }
+        return primary to fallback
+    }
+
+    private fun matchBranchNodes(
+        allNodes: List<NodeInfo>,
+        allTags: List<NodeTag>,
+        selector: DeviceSelector
+    ): List<NodeInfo> = allNodes.filter { node ->
+        !ProxyCatalog.isInfoNode(node.name) &&
+            tagRepository.matches(allTags, selector.expr, node)
+    }
+
+    private fun NodeInfo.toBranchNode(definitions: Map<String, Map<String, Any?>>): BranchNode =
+        BranchNode(
+            key = key,
+            alias = name,
+            type = type,
+            sourceName = sourceName,
+            subscriptionId = subscriptionId,
+            subscriptionName = subscriptionName,
+            displayName = displayName,
+            definition = definitions[name]
+        )
+
     override suspend fun save(policy: DevicePolicy): Result<String> = withContext(Dispatchers.IO) {
         val current = DevicePolicyCodec.decode(settings.settings.first().devicePolicies)
-        // 同一 MAC 只保留一条策略，避免出现多条 SRC-IP 规则只命中第一条
-        val list = current.filterNot {
-            it.id == policy.id || it.mac.equals(policy.mac, true)
-        } + policy
+        val list = mergeDevicePolicy(current, policy)
         settings.update { it.copy(devicePolicies = DevicePolicyCodec.encode(list)) }
         Result.success("已保存")
     }
 
     override suspend fun delete(id: String): Result<String> = withContext(Dispatchers.IO) {
         val current = DevicePolicyCodec.decode(settings.settings.first().devicePolicies)
-        settings.update { it.copy(devicePolicies = DevicePolicyCodec.encode(current.filterNot { it.id == id })) }
+        settings.update {
+            it.copy(devicePolicies = DevicePolicyCodec.encode(current.filterNot { policy -> policy.id == id }))
+        }
+        branchStore.remove(BranchIds.device(id))
         Result.success("已删除")
     }
 
@@ -214,6 +298,47 @@ class DevicePolicyRepositoryImpl(
             )
         }
         Result.success(selectorEvaluator.evaluate(targets, defaultSec))
+    }
+
+    override suspend fun refreshBranchSnapshot(policyId: String): Result<Int> = withContext(Dispatchers.IO) {
+        val current = settings.settings.first()
+        val policy = DevicePolicyCodec.decode(current.devicePolicies)
+            .firstOrNull { it.id == policyId }
+            ?: return@withContext Result.failure(IllegalStateException("策略不存在"))
+        if (policy.mode == DeviceRoutingMode.DIRECT) return@withContext Result.success(0)
+        val pool = catalog.snapshot()
+        val allNodes = pool.nodes
+        val allTags = tagRepository.allTags(allNodes)
+        val primary = matchBranchNodes(allNodes, allTags, policy.primary.expr)
+        val fallback = if (policy.fallback.expr == null) emptyList() else {
+            matchBranchNodes(allNodes, allTags, policy.fallback.expr)
+        }
+        val now = System.currentTimeMillis()
+        branchStore.save(
+            BranchSnapshot(
+                branchId = BranchIds.device(policyId),
+                signature = branchSignature(policy),
+                poolRevision = pool.revision,
+                primary = primary.map { it.toBranchNode(pool.definitions) },
+                fallback = fallback.map { it.toBranchNode(pool.definitions) },
+                updatedAt = now,
+                lastRefreshAt = now,
+                cooldownUntil = 0L,
+                consecutiveFailures = 0,
+                refreshAttempts = 0,
+                lastError = ""
+            )
+        )
+        // 刷新指定枝干时同时更新已应用节点快照，保留旧节点定义并重置冷却/错误
+        Result.success(primary.size + fallback.size)
+    }
+
+    private fun matchBranchNodes(
+        allNodes: List<NodeInfo>,
+        allTags: List<NodeTag>,
+        expr: TagExpr?
+    ): List<NodeInfo> = allNodes.filter { node ->
+        !ProxyCatalog.isInfoNode(node.name) && tagRepository.matches(allTags, expr, node)
     }
 
     override fun invalidateAppliedState() {

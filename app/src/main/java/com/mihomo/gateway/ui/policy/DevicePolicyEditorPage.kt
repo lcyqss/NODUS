@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.data.catalog.DeviceTarget
 import com.mihomo.gateway.data.catalog.NodeInfo
+import com.mihomo.gateway.data.store.BranchSnapshot
 import com.mihomo.gateway.model.ConditionTemplate
 import com.mihomo.gateway.model.DevicePolicy
 import com.mihomo.gateway.model.DeviceRoutingMode
@@ -51,6 +52,7 @@ import com.mihomo.gateway.model.DeviceSelector
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
 import com.mihomo.gateway.ui.components.SubPageHeader
+import com.mihomo.gateway.ui.components.branchStatusSummary
 
 /**
  * 设备策略编辑页：全屏表单，避免弹窗内滚动和拥挤。
@@ -69,7 +71,9 @@ fun DevicePolicyEditorPage(
     onDeleteTemplate: (String) -> Unit,
     onBack: () -> Unit,
     onSave: (DevicePolicy) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    branchStatus: BranchSnapshot? = null,
+    onRefreshBranch: (() -> Unit)? = null
 ) {
     var mac by remember { mutableStateOf(draft.mac) }
     var mode by remember { mutableStateOf(draft.mode) }
@@ -189,6 +193,14 @@ fun DevicePolicyEditorPage(
                     Spacer(Modifier.weight(1f))
                     Switch(checked = enabled, onCheckedChange = { enabled = it })
                 }
+                branchStatus?.let { status ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        branchStatusSummary(status),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -207,6 +219,11 @@ fun DevicePolicyEditorPage(
             if (draft.mac.isNotBlank()) {
                 TextButton(onClick = { confirmDelete = true }, enabled = !busy) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (draft.mac.isNotBlank() && mode != DeviceRoutingMode.DIRECT && onRefreshBranch != null) {
+                TextButton(onClick = onRefreshBranch, enabled = !busy) {
+                    Text("刷新节点")
                 }
             }
             Spacer(Modifier.weight(1f))

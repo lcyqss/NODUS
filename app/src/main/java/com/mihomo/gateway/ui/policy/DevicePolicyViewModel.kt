@@ -10,6 +10,7 @@ import com.mihomo.gateway.data.policy.DevicePolicyRepository
 import com.mihomo.gateway.data.policy.PolicyBackupService
 import com.mihomo.gateway.data.policy.PolicyRuntime
 import com.mihomo.gateway.data.policy.ProxyCatalog
+import com.mihomo.gateway.data.store.BranchIds
 import com.mihomo.gateway.data.tags.ConditionTemplateRepository
 import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.di.AppContainer
@@ -163,6 +164,37 @@ class DevicePolicyViewModel(
                 { "应用失败: ${it.message}" }
             )
             if (applied.isSuccess) {
+                _runtime.value = repo.runtime()
+                _devices.value = repo.devices()
+            }
+            _busy.value = false
+        }
+    }
+
+    /** 手动只刷新指定策略的枝干节点快照，再重新应用配置，不影响其他策略快照。 */
+    fun refreshBranch(policyId: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            val refreshed = repo.refreshBranchSnapshot(policyId)
+            if (refreshed.isFailure) {
+                _message.value = "刷新节点失败: ${refreshed.exceptionOrNull()?.message}"
+            } else {
+                val count = refreshed.getOrDefault(0)
+                val applied = applyPolicies()
+                val baseMessage = applied.fold(
+                    { commit -> succeeded(commit, "已刷新节点候选（$count 个）") },
+                    { "刷新节点后应用失败: ${it.message}" }
+                )
+                val probe = if (applied.isSuccess) {
+                    AppContainer.policyRefresh.probeBranchNow(BranchIds.device(policyId))
+                } else {
+                    null
+                }
+                _message.value = baseMessage + when (probe) {
+                    true -> " · 探测正常"
+                    false -> " · 当前无可用节点"
+                    null -> ""
+                }
                 _runtime.value = repo.runtime()
                 _devices.value = repo.devices()
             }

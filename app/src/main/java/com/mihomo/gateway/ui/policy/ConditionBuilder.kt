@@ -226,7 +226,7 @@ fun ConditionSection(
                     } else {
                         matched.take(12).forEach { node ->
                             Text(
-                                "• ${node.name}  (${node.type})",
+                                "• ${node.displayName}  (${node.type})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier

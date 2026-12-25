@@ -42,6 +42,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -105,6 +106,21 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
     var favoritesFirst by rememberSaveable { mutableStateOf(true) }
     var jumpNode by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingNode by AppContainer.navigator.proxyNode.collectAsState()
+
+    // 再次点击当前底部 Tab：退出订阅管理等二级页并关闭搜索/菜单，回到代理页根页
+    val popTick by AppContainer.navigator.popToRootTick.collectAsState()
+    var handledPopTick by rememberSaveable { mutableIntStateOf(popTick) }
+    LaunchedEffect(popTick) {
+        if (popTick != handledPopTick) {
+            handledPopTick = popTick
+            showSubPage = false
+            menuOpen = false
+            if (searchOpen) {
+                searchOpen = false
+                query = ""
+            }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { AppContainer.navigator.consumeProxyNode() }
@@ -199,7 +215,7 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
             SortMode.Name -> filtered.sortedBy { it.name.lowercase() }
         }
         if (favoritesFirst) {
-            ordered.sortedByDescending { favorites.contains(it.name) }
+            ordered.sortedByDescending { isFavoriteProxy(it, favorites) }
         } else {
             ordered
         }
@@ -210,7 +226,7 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
         listState.scrollToItem(0)
     }
 
-    val activeSub = subs.firstOrNull { it.id == subSettings.activeSubId }
+    val activeSub = subs.firstOrNull { it.id == subSettings.templateId }
 
     PullRefreshBox(onRefresh = { vm.load() }) {
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
@@ -252,10 +268,17 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
             }
 
             else -> {
+                Text(
+                    "模板策略组（普通设备）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(5.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.groups, key = { it.name }) { group ->
                         GroupChip(
                             name = group.name,
+                            typeLabel = proxyGroupTypeLabel(group.type),
                             selected = group.name == state.selectedGroup,
                             onClick = { vm.selectGroup(group.name) }
                         )
@@ -299,9 +322,9 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
                     Spacer(Modifier.height(8.dp))
 
                     val shownCount = if (query.isNotBlank() || hideUnavailable) {
-                        members.size
+                        members.count { !it.isGroup }
                     } else {
-                        currentGroup.members.size
+                        currentGroup.members.count { !it.isGroup }
                     }
 
                     Row(
@@ -316,8 +339,8 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "当前 " + (currentGroup.now
-                                    ?.takeUnless { ProxyNames.isInfoNode(it) } ?: "未选择"),
+                                "当前 " + (currentGroup.nowDisplay
+                                    ?: "未选择"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -430,8 +453,8 @@ fun ProxiesScreen(vm: ProxiesViewModel = viewModel()) {
                                     testing = testing.contains(node.name),
                                     failed = failed.contains(node.name),
                                     canSelect = currentGroup.type == "Selector",
-                                    favorite = favorites.contains(node.name),
-                                    onFavorite = { vm.toggleFavorite(node.name) },
+                                    favorite = isFavoriteProxy(node, favorites),
+                                    onFavorite = { vm.toggleFavorite(node.name, proxyFavoriteKey(node)) },
                                     onTest = { vm.testNode(node) },
                                     onClick = {
                                         if (currentGroup.type == "Selector") {
@@ -529,7 +552,12 @@ private fun CenteredMessage(text: String, action: @Composable () -> Unit) {
 }
 
 @Composable
-private fun GroupChip(name: String, selected: Boolean, onClick: () -> Unit) {
+private fun GroupChip(
+    name: String,
+    typeLabel: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
     val shape = RoundedCornerShape(50)
     Box(
         Modifier
@@ -553,7 +581,7 @@ private fun GroupChip(name: String, selected: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 15.dp, vertical = 8.dp)
     ) {
         Text(
-            name,
+            if (name.equals(typeLabel, ignoreCase = true)) name else "$name · $typeLabel",
             style = MaterialTheme.typography.bodySmall,
             color = if (selected) MaterialTheme.colorScheme.onPrimary
             else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -561,6 +589,21 @@ private fun GroupChip(name: String, selected: Boolean, onClick: () -> Unit) {
             maxLines = 1
         )
     }
+}
+
+/** 收藏以节点池稳定身份（订阅 id + 原节点名）为键；旧版本以别名为键的记录也兼容识别。 */
+internal fun proxyFavoriteKey(node: ProxyNode): String = node.poolKey.ifBlank { node.name }
+
+internal fun isFavoriteProxy(node: ProxyNode, favorites: Set<String>): Boolean =
+    favorites.contains(proxyFavoriteKey(node)) || favorites.contains(node.name)
+
+private fun proxyGroupTypeLabel(type: String): String = when (type.lowercase()) {
+    "selector", "select" -> "手动"
+    "urltest", "url-test" -> "自动测速"
+    "fallback" -> "故障转移"
+    "loadbalance", "load-balance" -> "负载均衡"
+    "relay" -> "链式"
+    else -> type
 }
 
 @Composable
@@ -692,7 +735,7 @@ private fun NodeRow(
         Spacer(Modifier.width(2.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                node.name,
+                node.displayName,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
@@ -703,6 +746,15 @@ private fun NodeRow(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Tag(node.type)
+                if (node.sourceSubscription.isNotBlank()) {
+                    Text(
+                        node.sourceSubscription,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (node.isGroup) {
                     Tag("组", MaterialTheme.colorScheme.secondary)
                     node.now?.takeUnless { ProxyNames.isInfoNode(it) }?.let { current ->

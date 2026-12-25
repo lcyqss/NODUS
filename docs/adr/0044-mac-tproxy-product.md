@@ -23,32 +23,32 @@
 同一 ULA 流量按 MAC 命中独立 listener，mihomo 日志显示对应 __dev_* 组，不再依赖临时 IPv6 地址。
 ## 实机验证（2026-11-16）
 
-主力手机（MAC `4e:fa:61:9d:f7:3c`）访问 IPv6 字面量后：
+测试设备 A（MAC `AA:BB:CC:DD:EE:FF`）访问 IPv6 字面量后：
 
 ```text
-tcp fd00:1234::70ae:da76:4abe:c791 -> 2606:4700:4700::1111
-inbound=dev-aad4491b, inboundPort=7910
-chains=香港高速01|BGP|CMCU, __dev_aad4491b2c
+tcp fd00:1234::10 -> 2001:db8::1
+inbound=dev-policy-a, inboundPort=7910
+chains=香港 01, __dev_policy_a
 ```
 
-同一时刻 Windows 无策略流量：
+同一时刻未配置策略的测试设备 B 流量：
 
 ```text
-tcp fd00:1234::2539:2958:a7ca:ccba -> 2404:6800:400b:c01b::bc
+tcp fd00:1234::20 -> 2001:db8::2
 inbound=DEFAULT-TPROXY, inboundPort=7895
-chains=日本高速01|BGP|CUCM, 良心云
+chains=日本 01, 示例订阅
 ```
 
 说明 MAC listener 已优先命中，且不依赖客户端当前 IPv6 地址。
 ## 生命周期验证（2026-11-16）
 
-1. 新增第二台设备（Windows MAC `ac:d5...`）：
+1. 新增第二台测试设备（MAC `AA:BB:CC:DD:EE:01`）：
    - listener 7911 生成
    - TSV 增加一行
    - ip6tables 增加对应 MAC 规则
 2. 删除该策略：
    - listener 7911 消失
-   - TSV 恢复为只有主力手机
+   - TSV 恢复为只有测试设备 A
    - ip6tables 的 7911 规则消失
-   - 主力手机 7910 保留
+   - 测试设备 A 7910 保留
 3. `ipv6.sh ensure` 对健康 listener 不重复重启。

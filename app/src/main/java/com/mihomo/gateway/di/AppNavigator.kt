@@ -19,8 +19,16 @@ class AppNavigator {
     private val _rulesSection = MutableStateFlow<Int?>(null)
     val rulesSection: StateFlow<Int?> = _rulesSection.asStateFlow()
 
+    private val _popToRootTick = MutableStateFlow(0)
+    /** 再次点击当前底部 Tab 时递增；当前 Tab 的页面据此退出二级页/弹出层回到根页。 */
+    val popToRootTick: StateFlow<Int> = _popToRootTick.asStateFlow()
+
     fun selectTab(index: Int) {
         _tab.value = index
+    }
+
+    fun requestPopToRoot() {
+        _popToRootTick.value += 1
     }
 
     fun openProxyNode(name: String) {

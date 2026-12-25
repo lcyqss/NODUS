@@ -3,6 +3,7 @@ package com.mihomo.gateway.ui.proxies
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.catalog.NodeCatalogRepository
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.data.store.SettingsStore
 import kotlinx.coroutines.flow.SharingStarted
@@ -28,7 +29,8 @@ data class ProxyGroupUi(
     val name: String,
     val type: String,
     val now: String?,
-    val members: List<ProxyNode>
+    val members: List<ProxyNode>,
+    val nowDisplay: String? = now
 )
 
 data class ProxiesUiState(
@@ -41,18 +43,25 @@ data class ProxiesUiState(
 
 class ProxiesViewModel(
     private val api: MihomoApi = AppContainer.api,
-    private val settings: SettingsStore = AppContainer.settings
+    private val settings: SettingsStore = AppContainer.settings,
+    private val nodeCatalog: NodeCatalogRepository = AppContainer.nodeCatalog
 ) : ViewModel() {
 
     val favorites: StateFlow<Set<String>> = settings.settings
         .map { decodeFavorites(it.favoriteNodes) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
-    fun toggleFavorite(name: String) {
+    fun toggleFavorite(nodeName: String, stableKey: String = nodeName) {
         viewModelScope.launch {
             settings.update { current ->
                 val set = decodeFavorites(current.favoriteNodes).toMutableSet()
-                if (set.contains(name)) set.remove(name) else set.add(name)
+                val active = set.contains(stableKey) || set.contains(nodeName)
+                if (active) {
+                    set.remove(stableKey)
+                    set.remove(nodeName)
+                } else {
+                    set.add(stableKey.ifBlank { nodeName })
+                }
                 current.copy(favoriteNodes = encodeFavorites(set))
             }
         }
@@ -92,22 +101,42 @@ class ProxiesViewModel(
             }
             api.proxies()
                 .onSuccess { nodes ->
-                    val visible = nodes.filterNot { ProxyNames.isInfoNode(it.name) }
+                    val pool = runCatching { nodeCatalog.snapshot().nodes.associateBy { it.name } }
+                        .getOrDefault(emptyMap())
+                    val visible = nodes.filterNot { !it.isGroup && ProxyNames.isInfoNode(it.name) }
+                        .map { node ->
+                            val info = pool[node.name]
+                            if (info != null) {
+                                node.copy(
+                                    displayName = info.sourceName,
+                                    sourceSubscription = info.subscriptionName,
+                                    poolKey = info.key
+                                )
+                            } else {
+                                node
+                            }
+                        }
                     val byName = visible.associateBy { it.name }
                     val groups = visible
-                        .filter { it.isGroup && !com.mihomo.gateway.data.policy.ProxyCatalog.isInternalGroup(it.name) }
+                        .filter {
+                            it.isGroup && it.name != "GLOBAL" &&
+                                !com.mihomo.gateway.data.policy.ProxyCatalog.isInternalGroup(it.name)
+                        }
                         .map { g ->
+                            val now = g.now?.takeUnless { ProxyNames.isInfoNode(it) }
                             ProxyGroupUi(
                                 name = g.name,
                                 type = g.type,
-                                now = g.now?.takeUnless { ProxyNames.isInfoNode(it) },
+                                now = now,
+                                nowDisplay = now?.let { pool[it]?.sourceName ?: it },
                                 members = g.all.mapNotNull { byName[it] }
                                     .filterNot { ProxyNames.isInfoNode(it.name) }
                             )
                         }
                         .filter { it.members.isNotEmpty() }
-                    val preferred = groups.firstOrNull { it.name == "自动选择" }
-                        ?: groups.firstOrNull { it.name != "GLOBAL" }
+                    val preferredName = com.mihomo.gateway.data.policy.ProxyCatalog.primaryGroupName(nodes)
+                    val preferred = groups.firstOrNull { it.name == preferredName }
+                        ?: groups.firstOrNull { it.name == "自动选择" }
                         ?: groups.firstOrNull()
                     val selected = _state.value.selectedGroup
                         ?.takeIf { name -> groups.any { it.name == name } }
@@ -138,7 +167,7 @@ class ProxiesViewModel(
 
     fun selectNode(group: String, node: String) {
         viewModelScope.launch {
-            api.select(group, node).onSuccess { load() }.onFailure { error ->
+            api.select(group, node).onSuccess { refreshQuietly() }.onFailure { error ->
                 _state.update { it.copy(message = "切换节点失败: ${error.message}") }
             }
         }

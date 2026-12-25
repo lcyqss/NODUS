@@ -17,6 +17,7 @@ import com.mihomo.gateway.data.config.ConfigCoordinator
 import com.mihomo.gateway.data.config.ConfigTransaction
 import com.mihomo.gateway.data.policy.DevicePolicyRepository
 import com.mihomo.gateway.data.policy.DevicePolicyRepositoryImpl
+import com.mihomo.gateway.data.policy.PolicyRefreshCoordinator
 import com.mihomo.gateway.data.policy.SelectorEvaluator
 import com.mihomo.gateway.data.policy.PolicyBackupService
 import com.mihomo.gateway.data.tags.NodeTagRepository
@@ -34,6 +35,8 @@ import com.mihomo.gateway.data.repo.ProfileRepositoryImpl
 import com.mihomo.gateway.data.repo.RuleRepository
 import com.mihomo.gateway.data.repo.RuleRepositoryImpl
 import com.mihomo.gateway.data.store.DeviceHistoryStore
+import com.mihomo.gateway.data.store.BranchSnapshotStore
+import com.mihomo.gateway.data.store.HealthHistoryStore
 import com.mihomo.gateway.data.store.LogStore
 import com.mihomo.gateway.data.store.RuleSnapshotStore
 import com.mihomo.gateway.data.store.RuleStore
@@ -77,6 +80,8 @@ object AppContainer {
         private set
     lateinit var profiles: ProfileRepository
         private set
+    lateinit var policyRefresh: PolicyRefreshCoordinator
+        private set
     lateinit var settings: SettingsStore
         private set
     lateinit var deviceHistory: DeviceHistoryStore
@@ -84,6 +89,10 @@ object AppContainer {
     lateinit var logStore: LogStore
         private set
     lateinit var updateHistory: UpdateHistoryStore
+        private set
+    lateinit var healthHistory: HealthHistoryStore
+        private set
+    lateinit var branchSnapshots: BranchSnapshotStore
         private set
     lateinit var core: CoreInstaller
         private set
@@ -131,6 +140,8 @@ object AppContainer {
         deviceHistory = DeviceHistoryStore(app)
         logStore = LogStore(app)
         updateHistory = UpdateHistoryStore(app)
+        healthHistory = HealthHistoryStore(app)
+        branchSnapshots = BranchSnapshotStore(app)
         core = AssetInstaller(app, shell, base = BASE)
         health = GatewayHealthChecker(shell, api)
         neighbors = NeighborResolver(shell)
@@ -153,6 +164,7 @@ object AppContainer {
             shell = shell,
             api = api,
             selectorEvaluator = selectorEvaluator,
+            branchStore = branchSnapshots,
             base = BASE
         )
         domainPolicies = com.mihomo.gateway.data.policy.DomainPolicyRepository(
@@ -160,7 +172,8 @@ object AppContainer {
             catalog = nodeCatalog,
             tagRepository = nodeTags,
             api = api,
-            selectorEvaluator = selectorEvaluator
+            selectorEvaluator = selectorEvaluator,
+            branchStore = branchSnapshots
         )
         configCoordinator = ConfigCoordinator(
             shell = shell,
@@ -170,6 +183,8 @@ object AppContainer {
             transaction = configTransaction,
             snapshot = ruleSnapshot,
             domainSnapshot = domainSnapshot,
+            nodeCatalog = nodeCatalog,
+            branchSnapshots = branchSnapshots,
             base = BASE
         )
         geoData = GeoDataRepositoryImpl(app, shell, base = BASE)
@@ -186,7 +201,18 @@ object AppContainer {
             configTransaction = configTransaction,
             snapshot = ruleSnapshot,
             domainSnapshot = domainSnapshot,
+            nodeCatalog = nodeCatalog,
+            branchSnapshots = branchSnapshots,
             base = BASE
+        )
+        policyRefresh = PolicyRefreshCoordinator(
+            settings = settings,
+            branchStore = branchSnapshots,
+            devicePolicies = devicePolicies,
+            domainPolicies = domainPolicies,
+            configCoordinator = configCoordinator,
+            profiles = profiles,
+            api = api
         )
     }
 }

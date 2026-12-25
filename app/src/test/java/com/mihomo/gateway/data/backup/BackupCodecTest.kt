@@ -43,6 +43,9 @@ class BackupCodecTest {
             favoriteNodes = "[\"a\"]",
             subscriptions = "[]",
             activeSubId = "sub-1",
+            templateSubId = "sub-1",
+            fallbackSubId = "sub-2",
+            autoFailover = true,
             devicePolicies = "[]",
             domainPolicies = "[{\"id\":\"d1\"}]",
             nodeTags = "[]",
@@ -75,6 +78,9 @@ class BackupCodecTest {
         assertEquals("主订阅", s.subName)
         assertEquals("[\"a\"]", s.favoriteNodes)
         assertEquals("sub-1", s.activeSubId)
+        assertEquals("sub-1", s.templateSubId)
+        assertEquals("sub-2", s.fallbackSubId)
+        assertEquals(true, s.autoFailover)
         assertEquals("[]", s.devicePolicies)
         assertEquals("[{\"id\":\"d1\"}]", s.domainPolicies)
         assertEquals("[]", s.nodeTags)
@@ -94,6 +100,12 @@ class BackupCodecTest {
         assertEquals("ip.sb", decoded.rules[0].value)
         assertFalse(decoded.rules[1].enabled)
         assertTrue(decoded.rules[1].noResolve)
+    }
+
+    @Test
+    fun templateIdFallsBackToActiveForLegacySettings() {
+        assertEquals("legacy-sub", AppSettings(activeSubId = "legacy-sub").templateId)
+        assertEquals("template", AppSettings(activeSubId = "old", templateSubId = "template").templateId)
     }
 
     @Test
@@ -126,6 +138,9 @@ class BackupCodecTest {
         // 旧备份没有的字段必须是 null，恢复时才能保留当前值
         assertNull(s.subscriptions)
         assertNull(s.activeSubId)
+        assertNull(s.templateSubId)
+        assertNull(s.fallbackSubId)
+        assertNull(s.autoFailover)
         assertNull(s.ipMode)
         assertNull(s.blockIpv6)
         assertNull(s.ipv6Gateway)
@@ -176,14 +191,14 @@ class BackupCodecTest {
                     .put(
                         JSONObject()
                             .put("id", "sub-1")
-                            .put("name", "良心云test")
+                            .put("name", "示例订阅test")
                             .put("url", "https://example.com")
                     )
                     .toString()
             }
 
         assertEquals(
-            "良心云test",
+            "示例订阅test",
             BackupCodec.activeSubName(subs, "sub-1", "旧名字")
         )
         // 找不到对应 id 时回退到备份里的 subName

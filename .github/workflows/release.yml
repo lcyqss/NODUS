@@ -12,7 +12,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Verify tag matches versionName
         run: |
@@ -24,12 +24,12 @@ jobs:
             exit 1
           }
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Restore signing keystore
         env:
@@ -61,7 +61,7 @@ jobs:
       - name: Build release APK
         run: |
           chmod +x gradlew
-          ./gradlew testReleaseUnitTest --no-daemon
+          ./gradlew testDebugUnitTest verifyPaparazziDebug --no-daemon
           ./gradlew assembleRelease --no-daemon
 
       - name: Prepare release asset
@@ -74,7 +74,7 @@ jobs:
           sha256sum NODUS.apk > NODUS.apk.sha256
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             NODUS.apk

@@ -7,12 +7,18 @@ import com.mihomo.gateway.core.NeighborResolver
 import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.config.ConfigCommit
 import com.mihomo.gateway.data.config.ConfigCoordinator
+import com.mihomo.gateway.data.policy.DevicePolicyRepository
+import com.mihomo.gateway.data.policy.PolicySourceResolver
 import com.mihomo.gateway.data.repo.RuleRepository
 import com.mihomo.gateway.data.store.DeviceHistoryStore
 import com.mihomo.gateway.data.store.PersistedDevice
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.ConnectionInfo
+import com.mihomo.gateway.model.DevicePolicy
+import com.mihomo.gateway.model.DevicePolicyCodec
+import com.mihomo.gateway.model.DeviceRoutingMode
+import com.mihomo.gateway.model.DomainPolicyCodec
 import com.mihomo.gateway.model.ProxyNames
 import com.mihomo.gateway.model.RuleKind
 import kotlinx.coroutines.Job
@@ -52,7 +58,8 @@ class ConnectionsViewModel(
     private val settings: SettingsStore = AppContainer.settings,
     private val historyStore: DeviceHistoryStore = AppContainer.deviceHistory,
     private val rules: RuleRepository = AppContainer.rules,
-    private val configCoordinator: ConfigCoordinator = AppContainer.configCoordinator
+    private val configCoordinator: ConfigCoordinator = AppContainer.configCoordinator,
+    private val devicePolicies: DevicePolicyRepository = AppContainer.devicePolicies
 ) : ViewModel() {
 
     private var lastAutoCleanAt = 0L
@@ -72,18 +79,29 @@ class ConnectionsViewModel(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /** 当前启用的直连设备 MAC 集合，用于连接页显示「取消直连」入口。 */
+    val directMacs: StateFlow<Set<String>> = devicePolicies.policies
+        .map { list ->
+            list.filter { it.enabled && it.mode == DeviceRoutingMode.DIRECT }
+                .map { it.mac.lowercase() }
+                .toSet()
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
     init {
         _aliases.value = runCatching { historyStore.loadAliases() }.getOrDefault(emptyMap())
         _deviceHistory.value = runCatching {
-            historyStore.loadDevices().associate { d ->
-                d.ip to DeviceSeen(
-                    ip = d.ip,
-                    label = d.label.ifBlank { d.ip },
-                    lastSeen = d.lastSeen,
-                    traffic = d.traffic,
-                    mac = d.mac
-                )
-            }
+            historyStore.loadDevices()
+                .filter { it.ip.isNotBlank() }
+                .associate { d ->
+                    d.ip to DeviceSeen(
+                        ip = d.ip,
+                        label = d.label.ifBlank { d.ip },
+                        lastSeen = d.lastSeen,
+                        traffic = d.traffic,
+                        mac = d.mac
+                    )
+                }
         }.getOrDefault(emptyMap())
     }
 
@@ -157,6 +175,123 @@ class ConnectionsViewModel(
         }
     }
 
+    /** 将当前客户端设备写入设备策略并设为「直连」（适合 SSH、局域网管理、本机服务等场景）。 */
+    fun makeDeviceDirect(ip: String, mac: String) {
+        val cleanMac = mac.trim().lowercase()
+        if (!cleanMac.matches(Regex("^([0-9a-f]{2}:){5}[0-9a-f]{2}$"))) {
+            _message.value = "未获取到设备 MAC，无法设为直连设备"
+            return
+        }
+        viewModelScope.launch {
+            val label = _deviceHistory.value[ip]?.label?.takeIf { it.isNotBlank() && it != ip } ?: ip
+            val current = runCatching { settings.settings.first().devicePolicies }.getOrDefault("")
+            val existing = DevicePolicyCodec.decode(current)
+                .firstOrNull { it.mac.equals(cleanMac, true) }
+            if (existing?.mode == DeviceRoutingMode.DIRECT && existing.enabled) {
+                _message.value = "${existing.label.ifBlank { label }} 已是直连设备"
+                return@launch
+            }
+            val policy = existing?.copy(
+                mode = DeviceRoutingMode.DIRECT,
+                enabled = true,
+                label = existing.label.ifBlank { label }
+            ) ?: DevicePolicy(
+                id = java.util.UUID.randomUUID().toString(),
+                mac = cleanMac,
+                label = label,
+                mode = DeviceRoutingMode.DIRECT,
+                enabled = true
+            )
+            val saved = devicePolicies.save(policy)
+            if (saved.isFailure) {
+                _message.value = "保存直连设备失败: ${saved.exceptionOrNull()?.message}"
+                return@launch
+            }
+            val applied = configCoordinator.apply("设备直连")
+            _message.value = applied.fold(
+                onSuccess = { commit ->
+                    when (commit) {
+                        ConfigCommit.Unchanged -> "${policy.label} 直连策略无变化"
+                        is ConfigCommit.Applied ->
+                            if (commit.reloaded) "已将 ${policy.label} 设为直连设备"
+                            else "已将 ${policy.label} 设为直连设备（网关启动后生效）"
+                    }
+                },
+                onFailure = { "直连策略已保存，但应用失败: ${it.message}" }
+            )
+            runCatching { refreshPolicySources() }
+        }
+    }
+
+    /** 取消设备直连：保留原设备策略的节点条件，把模式恢复为规则模式。 */
+    fun clearDeviceDirect(ip: String, mac: String) {
+        val cleanMac = mac.trim().lowercase()
+        if (!cleanMac.matches(Regex("^([0-9a-f]{2}:){5}[0-9a-f]{2}$"))) {
+            _message.value = "未获取到设备 MAC，无法取消直连"
+            return
+        }
+        viewModelScope.launch {
+            val current = runCatching { settings.settings.first().devicePolicies }.getOrDefault("")
+            val existing = DevicePolicyCodec.decode(current)
+                .firstOrNull { it.mac.equals(cleanMac, true) }
+            if (existing == null) {
+                _message.value = "该设备没有设备策略记录"
+                return@launch
+            }
+            if (existing.mode != DeviceRoutingMode.DIRECT) {
+                _message.value = "${existing.label.ifBlank { ip }} 当前不是直连策略"
+                return@launch
+            }
+            val policy = existing.copy(mode = DeviceRoutingMode.RULE, enabled = true)
+            val saved = devicePolicies.save(policy)
+            if (saved.isFailure) {
+                _message.value = "恢复设备策略失败: ${saved.exceptionOrNull()?.message}"
+                return@launch
+            }
+            val applied = configCoordinator.apply("取消设备直连")
+            _message.value = applied.fold(
+                onSuccess = { commit ->
+                    when (commit) {
+                        ConfigCommit.Unchanged -> "${policy.label.ifBlank { ip }} 已是规则模式"
+                        is ConfigCommit.Applied ->
+                            if (commit.reloaded) "已取消 ${policy.label.ifBlank { ip }} 直连，恢复规则模式"
+                            else "已取消直连（网关启动后生效）"
+                    }
+                },
+                onFailure = { "策略已保存，但应用失败: ${it.message}" }
+            )
+            runCatching { refreshPolicySources() }
+        }
+    }
+
+    /** 根据源 MAC、设备策略和域名策略，为连接推断当前生效的策略来源。 */
+    private suspend fun annotatePolicySource(list: List<ConnectionInfo>): List<ConnectionInfo> {
+        val current = runCatching { settings.settings.first() }.getOrNull()
+        val devicePolicies = current?.let { DevicePolicyCodec.decode(it.devicePolicies) }.orEmpty()
+        val domainPolicies = current?.let { DomainPolicyCodec.decode(it.domainPolicies) }.orEmpty()
+        val neighbors = _neighbors.value
+        val history = _deviceHistory.value
+        return list.map { conn ->
+            if (conn.sourceIP.isBlank()) {
+                return@map conn.copy(policySource = "未知来源")
+            }
+            val mac = neighbors[conn.sourceIP]?.mac?.takeIf { it.isNotBlank() }
+                ?: history[conn.sourceIP]?.mac.orEmpty()
+            val source = PolicySourceResolver.resolve(conn.host, mac, devicePolicies, domainPolicies)
+            conn.copy(policySource = source.label)
+        }
+    }
+
+    /** 邻居、策略变更后立即重新标注当前已有连接的策略来源，无需等待下一次轮询。 */
+    private suspend fun refreshPolicySources() {
+        val current = _state.value
+        if (!current.loaded) return
+        val refreshed = annotatePolicySource(current.connections)
+        if (refreshed != current.connections) {
+            _state.value = current.copy(connections = refreshed)
+        }
+    }
+
     private suspend fun resolveDefaultProxyGroup(): String? {
         val proxies = api.proxies().getOrNull() ?: return null
         val groups = proxies.filter {
@@ -201,7 +336,15 @@ class ConnectionsViewModel(
                 var ok = false
                 result.onSuccess { list ->
                     ok = true
-                    val annotated = AppContainer.connectionActivity.annotate(list)
+                    if (_neighbors.value.isEmpty()) {
+                        runCatching { neighbors.resolve() }.onSuccess { map ->
+                            _neighbors.value = map
+                            relabelHistory()
+                        }
+                    }
+                    val annotated = annotatePolicySource(
+                        AppContainer.connectionActivity.annotate(list)
+                    )
                     _state.value = ConnectionsUiState(connections = annotated, loaded = true)
                     updateHistory(annotated)
                     runCatching { maybeAutoClean(annotated) }
@@ -210,9 +353,11 @@ class ConnectionsViewModel(
                 }
 
                 if (tick % 10 == 0) {
+                    val before = _neighbors.value
                     runCatching { neighbors.resolve() }.onSuccess { map ->
                         _neighbors.value = map
                         relabelHistory()
+                        if (map != before) runCatching { refreshPolicySources() }
                     }
                 }
                 tick++
@@ -248,7 +393,9 @@ class ConnectionsViewModel(
             candidates.forEach { api.closeConnection(it.id) }
             api.connections().onSuccess { list ->
                 _state.value = ConnectionsUiState(
-                    connections = AppContainer.connectionActivity.annotate(list),
+                    connections = annotatePolicySource(
+                        AppContainer.connectionActivity.annotate(list)
+                    ),
                     loaded = true
                 )
             }
@@ -284,10 +431,13 @@ class ConnectionsViewModel(
 
     private fun updateHistory(list: List<ConnectionInfo>) {
         val now = System.currentTimeMillis()
-        val totals = list.groupBy { it.sourceIP }
+        // 内核偶发返回无 sourceIP 的内部连接（如本机 DNS），不能把它们记成一台空地址设备
+        val totals = list.filter { it.sourceIP.isNotBlank() }
+            .groupBy { it.sourceIP }
             .mapValues { entry -> entry.value.sumOf { it.upload + it.download } }
         _deviceHistory.update { old ->
             val next = old.toMutableMap()
+            next.remove("")
             totals.forEach { (ip, traffic) ->
                 val previous = next[ip]
                 val mac = _neighbors.value[ip]?.mac?.takeIf { it.isNotBlank() }

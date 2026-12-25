@@ -21,6 +21,18 @@ set_key mixed-port "7890"
 set_key allow-lan "true"
 set_key bind-address "'*'"
 
+# UDP/QUIC TPROXY 端口：订阅替换配置后也必须保持，避免热点规则指向未监听端口
+CONF=/data/adb/mihomo/gateway.conf
+UDP_PROXY_ENABLED=0
+IPV6_GATEWAY_ENABLED=0
+if [ -f "$CONF" ]; then
+  UDP_PROXY_ENABLED=$(grep -m1 '^UDP_PROXY=' "$CONF" 2>/dev/null | cut -d= -f2)
+  IPV6_GATEWAY_ENABLED=$(grep -m1 '^IPV6_GATEWAY=' "$CONF" 2>/dev/null | cut -d= -f2)
+fi
+if [ "$UDP_PROXY_ENABLED" = "1" ] || [ "$IPV6_GATEWAY_ENABLED" = "1" ]; then
+  set_key tproxy-port "7895"
+fi
+
 grep -q '^external-ui:' "$CFG" || sed -i "/^external-controller:/a external-ui: ui" "$CFG"
 # dns 下可能已有 listen（IPv6 网关开启时是 [::]:1053），不能再插一条；只改 dns 段
 if ! grep -qE '^[[:space:]]*listen:' "$CFG"; then

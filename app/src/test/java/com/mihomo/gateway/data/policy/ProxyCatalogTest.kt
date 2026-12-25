@@ -43,4 +43,36 @@ class ProxyCatalogTest {
         assertFalse(ProxyCatalog.isSelectableTarget("PASS"))
         assertTrue(ProxyCatalog.isSelectableTarget("PROXY"))
     }
+
+    @Test
+    fun `primary group prefers top-level selector over nested auto group`() {
+        val chain = listOf(
+            ProxyNode("自动选择", "URLTest", isGroup = true, now = "HK-01", all = listOf("HK-01")),
+            ProxyNode("故障转移", "Fallback", isGroup = true, now = "HK-01", all = listOf("HK-01")),
+            ProxyNode("示例订阅", "Selector", isGroup = true, now = "自动选择", all = listOf("自动选择", "故障转移", "HK-01")),
+            ProxyNode("HK-01", "Vless")
+        )
+        assertEquals("示例订阅", ProxyCatalog.primaryGroupName(chain))
+
+        // 没有任何组时返回 null；只有嵌套组时回退到「自动选择」
+        assertEquals(null, ProxyCatalog.primaryGroupName(listOf(ProxyNode("HK-01", "Vless"))))
+        assertEquals(
+            "自动选择",
+            ProxyCatalog.primaryGroupName(
+                listOf(
+                    ProxyNode("自动选择", "URLTest", isGroup = true, now = "HK-01", all = listOf("HK-01")),
+                    ProxyNode("故障转移", "Fallback", isGroup = true, now = "HK-01", all = listOf("HK-01"))
+                )
+            )
+        )
+    }
+
+    @Test
+    fun `builtin targets are recognized case-insensitively`() {
+        assertTrue(ProxyCatalog.isBuiltinTarget("direct"))
+        assertTrue(ProxyCatalog.isBuiltinTarget("REJECT"))
+        assertTrue(ProxyCatalog.isBuiltinTarget("GLOBAL"))
+        assertTrue(ProxyCatalog.isBuiltinTarget("Compatible"))
+        assertFalse(ProxyCatalog.isBuiltinTarget("HK-01"))
+    }
 }

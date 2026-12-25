@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.util.Log
 import com.mihomo.gateway.MainActivity
 import com.mihomo.gateway.core.GatewayEvents
+import com.mihomo.gateway.data.store.HealthHistoryRecord
 import com.mihomo.gateway.data.store.UpdateHistoryRecord
 import com.mihomo.gateway.di.AppContainer
 import kotlinx.coroutines.CoroutineScope
@@ -110,6 +111,8 @@ class GatewayService : Service() {
             }.getOrDefault(true)
 
             if (desired) {
+                runCatching { AppContainer.profiles.pruneOrphanCaches() }
+                    .onSuccess { if (it > 0) Log.i(TAG, "pruned $it orphan profile cache file(s)") }
                 // 启动前重新编译策略，避免配置被外部回滚后策略静默失效
                 runCatching { AppContainer.configCoordinator.apply("启动前策略") }
                     .onFailure { Log.w(TAG, "apply policies failed: ${it.message}") }
@@ -152,11 +155,37 @@ class GatewayService : Service() {
         // 自动更新订阅：启动时检查一次，之后每 30 分钟检查；每个订阅按自己的间隔
         if (!auxiliaryLoopsStarted) {
             auxiliaryLoopsStarted = true
+        // 热点/网络接口变化后 watchdog 会更新 .netsig，据此快速刷新健康状态，避免等待 10 分钟定时检查
+        scope.launch {
+            var lastSig: String? = null
+            while (isActive) {
+                val sig = runCatching {
+                    AppContainer.shell.run("cat ${AppContainer.BASE}/.netsig 2>/dev/null", 5_000).stdout.trim()
+                }.getOrDefault("")
+                if (lastSig == null) {
+                    lastSig = sig
+                } else if (sig.isNotBlank() && sig != lastSig) {
+                    lastSig = sig
+                    if (startupCompleted) {
+                        delay(500L)
+                        runCatching { updateHealthCheck() }
+                            .onFailure { Log.w(TAG, "interface health check: ${it.message}") }
+                    }
+                }
+                delay(5_000L)
+            }
+        }
         scope.launch {
             while (isActive) {
                 runCatching {
                     val updated = AppContainer.profiles.autoUpdateDue().getOrThrow()
                     if (updated > 0) Log.i(TAG, "auto updated $updated subscription(s)")
+                    val providers = AppContainer.profiles.refreshDueProviders().getOrDefault(0)
+                    if (providers > 0) {
+                        Log.i(TAG, "auto refreshed providers for $providers subscription(s)")
+                        runCatching { AppContainer.configCoordinator.apply("Provider 自动更新") }
+                            .onFailure { Log.w(TAG, "provider auto apply: ${it.message}") }
+                    }
                 }.onFailure { Log.w(TAG, "auto update loop: ${it.message}") }
                 delay(5 * 60_000L)
             }
@@ -188,6 +217,13 @@ class GatewayService : Service() {
                     .onFailure { Log.w(TAG, "device policy routing: ${it.message}") }
                 runCatching { AppContainer.domainPolicies.evaluateRouting() }
                     .onFailure { Log.w(TAG, "domain policy routing: ${it.message}") }
+                val refreshed = runCatching {
+                    AppContainer.policyRefresh.evaluateAndRefresh().getOrDefault(0)
+                }.getOrElse { error ->
+                    Log.w(TAG, "policy refresh: ${error.message}")
+                    0
+                }
+                if (refreshed > 0) Log.i(TAG, "policy refresh cycles: $refreshed")
                 delay(15_000L)
             }
         }
@@ -283,13 +319,24 @@ class GatewayService : Service() {
 
     private suspend fun updateHealthCheck() {
         val s = runCatching { AppContainer.settings.settings.first() }.getOrNull() ?: return
-        val report = runCatching { AppContainer.health.check(s.ipv6Gateway) }.getOrNull() ?: return
+        val report = runCatching { AppContainer.health.check(s.ipv6Gateway, s.udpProxy) }.getOrNull() ?: return
+        val now = System.currentTimeMillis()
         AppContainer.settings.update {
             it.copy(
-                lastHealthAt = System.currentTimeMillis(),
-                lastHealthOk = report.ok
+                lastHealthAt = now,
+                lastHealthOk = report.ok,
+                lastHealthHasGateway = report.hasGateway,
+                lastHealthDetail = report.detail.take(200)
             )
         }
+        AppContainer.healthHistory.add(
+            HealthHistoryRecord(
+                time = now,
+                ok = report.ok,
+                hasGateway = report.hasGateway,
+                detail = report.detail.take(200)
+            )
+        )
     }
 
     private suspend fun maybeUpdateGeo() {

@@ -307,6 +307,8 @@ internal fun AppSection(
 @Composable
 internal fun DiagnosticsSection(
     health: HealthReport?,
+    healthStatus: String? = null,
+    healthDetail: String? = null,
     onLogs: () -> Unit,
     onDiagnostics: () -> Unit,
     onHealth: () -> Unit
@@ -326,10 +328,12 @@ internal fun DiagnosticsSection(
         SettingsDivider()
         SettingsRow(
             title = "运行健康",
-            value = when {
+            subtitle = healthDetail?.takeIf { it.isNotBlank() },
+            value = healthStatus ?: when {
                 health == null -> "未检查"
-                health.ok -> "正常"
-                else -> "异常"
+                !health.ok -> "异常"
+                !health.hasGateway -> "未就绪"
+                else -> "正常"
             },
             onClick = onHealth
         )

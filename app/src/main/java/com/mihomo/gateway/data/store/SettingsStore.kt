@@ -30,7 +30,19 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
 
     override suspend fun update(block: (AppSettings) -> AppSettings) {
         synchronized(this) {
-            val next = block(_settings.value)
+            val previous = _settings.value
+            val next = block(previous)
+            val changedTemplate = next.templateSubId != previous.templateSubId
+            val changedActive = next.activeSubId != previous.activeSubId
+            val effectiveTemplateId = when {
+                changedTemplate -> next.templateSubId
+                changedActive -> next.activeSubId
+                else -> next.templateId
+            }
+            val normalized = next.copy(
+                activeSubId = effectiveTemplateId,
+                templateSubId = effectiveTemplateId
+            )
             prefs.edit()
                 .putString(KEY_SUB_URL, next.subscriptionUrl)
                 .putString(KEY_IP_MODE, next.ipMode.name)
@@ -53,6 +65,8 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
                 .putBoolean(KEY_DESIRED, next.desiredRunning)
                 .putLong(KEY_HEALTH_AT, next.lastHealthAt)
                 .putBoolean(KEY_HEALTH_OK, next.lastHealthOk)
+                .putBoolean(KEY_HEALTH_HAS_GATEWAY, next.lastHealthHasGateway)
+                .putString(KEY_HEALTH_DETAIL, next.lastHealthDetail)
                 .putLong(KEY_APP_UPDATE_CHECK, next.appUpdateLastCheckAt)
                 .putInt(KEY_UPDATE_INTERVAL, next.updateIntervalHours)
                 .putLong(KEY_LAST_UPDATE, next.lastUpdateAt)
@@ -63,7 +77,10 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
                 .putInt(KEY_NODE_COUNT, next.nodeCount)
                 .putString(KEY_FAVORITES, next.favoriteNodes)
                 .putString(KEY_SUBSCRIPTIONS, next.subscriptions)
-                .putString(KEY_ACTIVE_SUB, next.activeSubId)
+                .putString(KEY_ACTIVE_SUB, normalized.activeSubId)
+                .putString(KEY_TEMPLATE_SUB, normalized.templateSubId)
+                .putString(KEY_FALLBACK_SUB, normalized.fallbackSubId)
+                .putBoolean(KEY_AUTO_FAILOVER, next.autoFailover)
                 .putString(KEY_DEVICE_POLICIES, next.devicePolicies)
                 .putString(KEY_DOMAIN_POLICIES, next.domainPolicies)
                 .putString(KEY_NODE_TAGS, next.nodeTags)
@@ -71,7 +88,7 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
                 .putInt(KEY_IP_FOLLOW_INTERVAL, next.ipFollowIntervalSec)
                 .putString(KEY_CONDITION_TEMPLATES, next.conditionTemplates)
                 .apply()
-            _settings.value = next
+            _settings.value = normalized
         }
     }
 
@@ -150,6 +167,8 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
         desiredRunning = prefs.getBoolean(KEY_DESIRED, true),
         lastHealthAt = prefs.getLong(KEY_HEALTH_AT, 0L),
         lastHealthOk = prefs.getBoolean(KEY_HEALTH_OK, false),
+        lastHealthHasGateway = prefs.getBoolean(KEY_HEALTH_HAS_GATEWAY, true),
+        lastHealthDetail = prefs.getString(KEY_HEALTH_DETAIL, "").orEmpty(),
         appUpdateLastCheckAt = prefs.getLong(KEY_APP_UPDATE_CHECK, 0L),
         updateIntervalHours = prefs.getInt(KEY_UPDATE_INTERVAL, 0),
         lastUpdateAt = prefs.getLong(KEY_LAST_UPDATE, 0L),
@@ -161,6 +180,9 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
         favoriteNodes = prefs.getString(KEY_FAVORITES, "").orEmpty(),
         subscriptions = prefs.getString(KEY_SUBSCRIPTIONS, "").orEmpty(),
         activeSubId = prefs.getString(KEY_ACTIVE_SUB, "").orEmpty(),
+        templateSubId = prefs.getString(KEY_TEMPLATE_SUB, "").orEmpty(),
+        fallbackSubId = prefs.getString(KEY_FALLBACK_SUB, "").orEmpty(),
+        autoFailover = prefs.getBoolean(KEY_AUTO_FAILOVER, false),
         devicePolicies = prefs.getString(KEY_DEVICE_POLICIES, "").orEmpty(),
         domainPolicies = prefs.getString(KEY_DOMAIN_POLICIES, "[]").orEmpty(),
         nodeTags = prefs.getString(KEY_NODE_TAGS, "").orEmpty(),
@@ -191,6 +213,8 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
         private const val KEY_DESIRED = "desired_running"
         private const val KEY_HEALTH_AT = "last_health_at"
         private const val KEY_HEALTH_OK = "last_health_ok"
+        private const val KEY_HEALTH_HAS_GATEWAY = "last_health_has_gateway"
+        private const val KEY_HEALTH_DETAIL = "last_health_detail"
         private const val KEY_APP_UPDATE_CHECK = "app_update_check_at"
         private const val KEY_UPDATE_INTERVAL = "update_interval_hours"
         private const val KEY_LAST_UPDATE = "last_update_at"
@@ -202,6 +226,9 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
         private const val KEY_FAVORITES = "favorite_nodes"
         private const val KEY_SUBSCRIPTIONS = "subscriptions"
         private const val KEY_ACTIVE_SUB = "active_sub_id"
+        private const val KEY_TEMPLATE_SUB = "template_sub_id"
+        private const val KEY_FALLBACK_SUB = "fallback_sub_id"
+        private const val KEY_AUTO_FAILOVER = "auto_failover"
         private const val KEY_DEVICE_POLICIES = "device_policies"
     private const val KEY_DOMAIN_POLICIES = "domain_policies"
         private const val KEY_NODE_TAGS = "node_tags"

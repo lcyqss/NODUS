@@ -48,6 +48,12 @@ if ! pidof mihomo >/dev/null 2>&1; then
   exit 1
 fi
 
+# 旧版本或订阅替换可能丢失 tproxy-port：UDP 或 IPv6 网关开启时自动补回并热重载，避免规则指向未监听端口
+if { [ "$UDP_PROXY" = "1" ] || [ "$IPV6_GATEWAY" = "1" ]; } && ! grep -q '^tproxy-port:[[:space:]]*7895' "$CFG" 2>/dev/null; then
+  sh "$BASE/ensure_config.sh" >/dev/null 2>&1 || true
+  reload_core >/dev/null 2>&1 || true
+fi
+
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
 
 jump4() {

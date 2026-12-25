@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.security.MessageDigest
 
 interface CoreInstaller {
     /** 首次或版本变化时把 assets 中的内核/脚本/模板解压到 /data/adb/mihomo。 */
@@ -40,9 +41,9 @@ class AssetInstaller(
             android.os.Build.VERSION.SDK_INT >= 28 -> pkg.longVersionCode
             else -> pkg.versionCode.toLong()
         }
-        // 脚本/资源标记包含 versionCode：同一 versionName 的测试构建也能触发重装，
+        // 脚本/资源标记包含 versionCode 与脚本内容指纹：同版本重打包或测试构建也会同步更新脚本，
         // 避免改了脚本但安装新 APK 后设备仍在跑旧脚本。
-        val assetKey = "$version-$versionCode"
+        val assetKey = "$version-$versionCode-${assetFingerprint()}"
 
         val probe = shell.run(
             "cat $base/.app_version 2>/dev/null; echo '@@'; " +
@@ -157,6 +158,25 @@ class AssetInstaller(
 
         return if (result.code == 0) Result.success(result.stdout.trim())
         else Result.failure(IllegalStateException(result.stdout.take(300)))
+    }
+
+    private fun assetFingerprint(): String {
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val names = context.assets.list("scripts").orEmpty().sorted()
+            names.forEach { name ->
+                digest.update(name.toByteArray(Charsets.UTF_8))
+                context.assets.open("scripts/$name").use { input ->
+                    val buffer = ByteArray(4096)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        digest.update(buffer, 0, read)
+                    }
+                }
+            }
+            digest.digest().take(4).joinToString("") { "%02x".format(it) }
+        }.getOrDefault("noscript")
     }
 
     override suspend fun currentVersion(): String = readVersion("$base/mihomo")

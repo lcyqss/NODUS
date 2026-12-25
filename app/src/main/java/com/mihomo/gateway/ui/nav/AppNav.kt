@@ -66,7 +66,10 @@ fun AppNav() {
                         val selected = tab == index
                         NavigationBarItem(
                             selected = selected,
-                            onClick = { AppContainer.navigator.selectTab(index) },
+                            onClick = {
+                                if (index == tab) AppContainer.navigator.requestPopToRoot()
+                                else AppContainer.navigator.selectTab(index)
+                            },
                             icon = { GwIcon(item.icon, modifier = Modifier.padding(2.dp)) },
                             label = {
                                 Text(
@@ -99,6 +102,7 @@ fun AppNav() {
                 when (tab) {
                     0 -> OverviewScreen(
                         onOpenNodes = { AppContainer.navigator.selectTab(1) },
+                        onOpenRules = { AppContainer.navigator.selectTab(2) },
                         onOpenSettings = { AppContainer.navigator.selectTab(4) }
                     )
                     1 -> ProxiesScreen()

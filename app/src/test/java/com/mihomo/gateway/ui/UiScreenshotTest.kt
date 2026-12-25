@@ -172,7 +172,7 @@ class UiScreenshotTest {
         PolicyCard(
             title = "客厅电视",
             subtitle = "香港（12）→ 无回落（0）",
-            detail = "设备 10.236.99.136 · 规则模式 · 已应用",
+            detail = "设备 192.0.2.10 · 规则模式 · 已应用",
             enabled = true,
             onToggle = {},
             onClick = {},

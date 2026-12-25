@@ -1,6 +1,6 @@
 # 整体回归记录（2026-11-14）
 
-- 设备：Xiaomi Mi 10（umi），LineageOS 23.2（Android 16），Magisk root
+- 设备：Android 测试手机（Android 16，root）
 - 版本：v2.5.3（versionCode 37）
 - 内核：mihomo v1.19.34，47 节点
 
@@ -15,7 +15,7 @@
 | T5 | IPv6 拦截 | ✅ | 热点开启时 MIHOMO6_FWD 有 `-i wlan2 -j DROP` |
 | T6 | 订阅信息 | ⚠️ 跳过 | 当前未填订阅 URL（数据重置后未重新导入） |
 | T7 | 连接列表 / 全部断开 | ✅ | 断开前 1 条 → 断开后 0 条 |
-| T8 | 日志 WebSocket | ✅ | 实时输出 `match Match using 良心云[...]` |
+| T8 | 日志 WebSocket | ✅ | 实时输出 `match Match using 示例订阅[...]` |
 | T9 | 重启自启 | ✅ | 重启后 app 服务、mihomo、代理均正常；规则在热点出现后自动下发 |
 | T10 | 热点网关 | ✅ | `start-softap` 后自动生成 DNS/7892 重定向、UDP443 DROP、API 端口保护 |
 | T11 | 通知栏「停止网关」 | ✅ | 内核停止、链清空、desired_running=false |
@@ -53,13 +53,13 @@ v4   → ipv4-prefer 47 行
 
 ### T10 热点（重点）
 
-开启热点（`cmd wifi start-softap MihomoTest wpa2 ...`，接口 wlan2，网段 10.98.81.0/24）后自动生成：
+开启热点（`cmd wifi start-softap MihomoTest wpa2 ...`，接口 wlan2，网段 192.168.43.0/24）后自动生成：
 
 ```
 -A MIHOMO_NAT -i wlan2 -p udp --dport 53  -j REDIRECT --to-ports 1053
 -A MIHOMO_NAT -i wlan2 -p tcp --dport 53  -j REDIRECT --to-ports 1053
--A MIHOMO_NAT -s 10.98.81.0/24 ! -d 10.98.81.0/24 -i wlan2 -p tcp -j REDIRECT --to-ports 7892
--A MIHOMO_FWD -s 10.98.81.0/24 ! -d 10.98.81.0/24 -i wlan2 -p udp --dport 443 -j DROP
+-A MIHOMO_NAT -s 192.168.43.0/24 ! -d 192.168.43.0/24 -i wlan2 -p tcp -j REDIRECT --to-ports 7892
+-A MIHOMO_FWD -s 192.168.43.0/24 ! -d 192.168.43.0/24 -i wlan2 -p udp --dport 443 -j DROP
 -A MIHOMO_IN  -i wlan2 -p tcp --dport 9090 -j DROP
 -A MIHOMO_IN  -i wlan2 -p tcp --dport 7890 -j DROP
 -A MIHOMO6_FWD -i wlan2 -j DROP

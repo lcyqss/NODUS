@@ -54,6 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.mihomo.gateway.data.store.BranchIds
+import com.mihomo.gateway.data.store.BranchSnapshot
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mihomo.gateway.model.ConditionTemplate
 import com.mihomo.gateway.model.DomainMatchKind
@@ -64,6 +66,7 @@ import com.mihomo.gateway.model.DomainTargetMode
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
 import com.mihomo.gateway.ui.components.BottomMessage
+import com.mihomo.gateway.ui.components.branchStatusSummary
 import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
 import com.mihomo.gateway.ui.components.TargetPickerDialog
 import com.mihomo.gateway.ui.policy.SelectorEditor
@@ -155,6 +158,7 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
                 tags = state.tags,
                 primaryCount = primaryCount,
                 fallbackCount = fallbackCount,
+                branch = state.branchStatuses[BranchIds.domain(policy.id)],
                 onToggle = { vm.setEnabled(policy, it) },
                 onClick = {
                     editingIsNew = false
@@ -186,6 +190,8 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
                 onSaveTemplate = { name, expr -> vm.saveTemplate(name, expr) },
                 onDeleteTemplate = vm::deleteTemplate,
                 busy = state.busy,
+                branchStatus = state.branchStatuses[BranchIds.domain(policy.id)],
+                onRefreshBranch = { vm.refreshBranch(policy.id) },
                 onSave = {
                     vm.save(it)
                     editing = null
@@ -251,23 +257,28 @@ private fun DomainPolicyListCard(
     tags: List<NodeTag>,
     primaryCount: Int,
     fallbackCount: Int,
+    branch: BranchSnapshot?,
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val detail = buildString {
+        append(targetSummary(policy, tags, primaryCount, fallbackCount))
+        if (branch != null) append(" · ").append(branchStatusSummary(branch))
+    }
     SharedPolicyCard(
         title = policy.displayName,
         subtitle = domainSummary(policy),
-        detail = targetSummary(policy, tags, primaryCount, fallbackCount),
+        detail = detail,
         enabled = policy.enabled,
         onToggle = onToggle,
         onClick = onClick,
         warning = if (policy.mode == DomainTargetMode.SELECTOR && primaryCount + fallbackCount == 0) {
             "没有匹配节点，策略不会生效"
         } else {
-            null
+            branch?.lastError?.takeIf { it.isNotBlank() }
         },
         actions = {
             PolicySmallAction("上移", onClick = onMoveUp)
@@ -290,6 +301,8 @@ private fun DomainPolicyEditor(
     onSaveTemplate: (String, TagExpr) -> Unit,
     onDeleteTemplate: (String) -> Unit,
     busy: Boolean,
+    branchStatus: BranchSnapshot? = null,
+    onRefreshBranch: (() -> Unit)? = null,
     onSave: (DomainPolicy) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -421,6 +434,13 @@ private fun DomainPolicyEditor(
                         }
                     }
 
+                    branchStatus?.let {
+                        Text(
+                            branchStatusSummary(it),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                     error?.let {
                         Text(
                             it,
@@ -437,6 +457,12 @@ private fun DomainPolicyEditor(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (!isNew && mode == DomainTargetMode.SELECTOR && onRefreshBranch != null) {
+                        TextButton(enabled = !busy, onClick = onRefreshBranch) {
+                            Text("刷新节点")
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = onDismiss) { Text("取消") }
                     TextButton(enabled = !busy, onClick = {
                         val cleaned = patterns
