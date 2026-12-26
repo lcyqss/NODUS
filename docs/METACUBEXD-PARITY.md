@@ -2,7 +2,7 @@
 
 - 日期：2026-11-14
 - 原则：**只搬运内核（mihomo API）能直接提供的数据**，App 不自行推算、不伪造
-- 当前内核：mihomo v1.19.34（android-arm64）
+- 当前内核：mihomo v1.19.35（android-arm64）
 
 ---
 

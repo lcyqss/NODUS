@@ -53,13 +53,13 @@ v4   → ipv4-prefer 47 行
 
 ### T10 热点（重点）
 
-开启热点（`cmd wifi start-softap MihomoTest wpa2 ...`，接口 wlan2，网段 192.168.43.0/24）后自动生成：
+开启热点（`cmd wifi start-softap TestAP wpa2 ...`，接口 wlan2，网段 192.0.2.0/24）后自动生成：
 
 ```
 -A MIHOMO_NAT -i wlan2 -p udp --dport 53  -j REDIRECT --to-ports 1053
 -A MIHOMO_NAT -i wlan2 -p tcp --dport 53  -j REDIRECT --to-ports 1053
--A MIHOMO_NAT -s 192.168.43.0/24 ! -d 192.168.43.0/24 -i wlan2 -p tcp -j REDIRECT --to-ports 7892
--A MIHOMO_FWD -s 192.168.43.0/24 ! -d 192.168.43.0/24 -i wlan2 -p udp --dport 443 -j DROP
+-A MIHOMO_NAT -s 192.0.2.0/24 ! -d 192.0.2.0/24 -i wlan2 -p tcp -j REDIRECT --to-ports 7892
+-A MIHOMO_FWD -s 192.0.2.0/24 ! -d 192.0.2.0/24 -i wlan2 -p udp --dport 443 -j DROP
 -A MIHOMO_IN  -i wlan2 -p tcp --dport 9090 -j DROP
 -A MIHOMO_IN  -i wlan2 -p tcp --dport 7890 -j DROP
 -A MIHOMO6_FWD -i wlan2 -j DROP

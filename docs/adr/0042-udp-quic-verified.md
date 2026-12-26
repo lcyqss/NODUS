@@ -5,7 +5,7 @@
 
 ## 验证
 
-红米通过测试手机访问 https://cloudflare-quic.com/ 后，mihomo 连接中出现：
+测试客户端通过测试手机访问 https://cloudflare-quic.com/ 后，mihomo 连接中出现：
 
 `	ext
 network=udp
