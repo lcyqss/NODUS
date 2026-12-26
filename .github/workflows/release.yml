@@ -64,6 +64,18 @@ jobs:
           ./gradlew testDebugUnitTest verifyPaparazziDebug --no-daemon
           ./gradlew assembleRelease --no-daemon
 
+      - name: Show failed test reports
+        if: failure()
+        run: |
+          set -euo pipefail
+          for f in app/build/test-results/testDebugUnitTest/TEST-*.xml; do
+            [ -f "$f" ] || continue
+            if grep -q '<failure' "$f"; then
+              echo "===== $f ====="
+              sed -n '1,200p' "$f"
+            fi
+          done
+
       - name: Prepare release asset
         run: |
           set -euo pipefail
