@@ -1,23 +1,25 @@
 package com.mihomo.gateway.ui.rules
 
-import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -29,21 +31,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.CustomRule
 import com.mihomo.gateway.ui.components.SegmentedControl
+import com.mihomo.gateway.ui.components.AppCard
 import com.mihomo.gateway.ui.components.BottomMessage
+import com.mihomo.gateway.ui.components.NoticeCard
+import com.mihomo.gateway.ui.components.RootResetEffect
 import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
 import com.mihomo.gateway.ui.icons.GwIcon
 import com.mihomo.gateway.ui.policy.DevicePolicyScreen
 import com.mihomo.gateway.ui.policy.DevicePolicyViewModel
+import com.mihomo.gateway.ui.policy.PolicySettingsPage
 import com.mihomo.gateway.ui.theme.successColor
 import com.mihomo.gateway.ui.theme.warningColor
-import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,19 +59,25 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
     var showSheet by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
     var showSimulator by remember { mutableStateOf(false) }
+    var showPolicySettings by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<CustomRule?>(null) }
     val policyVm: DevicePolicyViewModel = viewModel()
-    val popTick by AppContainer.navigator.popToRootTick.collectAsState()
-    var handledPopTick by rememberSaveable { mutableIntStateOf(popTick) }
-    LaunchedEffect(popTick) {
-        if (popTick != handledPopTick) {
-            handledPopTick = popTick
-            section = 1
-            showAdd = false
-            showSheet = false
-            showTransfer = false
-            showSimulator = false
-            editingRule = null
+    RootResetEffect {
+        section = 1
+        tab = 0
+        showAdd = false
+        showSheet = false
+        showTransfer = false
+        showSimulator = false
+        showPolicySettings = false
+        editingRule = null
+    }
+
+    // 系统返回先回到本地默认视图（规则页签 → 规则分段）；设备策略/域名策略等子页面各自的后注册 BackHandler 会优先处理
+    BackHandler(enabled = section != 1 || tab != 0) {
+        when {
+            section != 1 -> section = 1
+            else -> tab = 0
         }
     }
 
@@ -85,12 +95,44 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
         AppContainer.navigator.consumeRulesSection()
     }
 
+    if (showPolicySettings) {
+        PolicySettingsPage(
+            vm = policyVm,
+            onBack = { showPolicySettings = false }
+        )
+        return
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .dismissMessageOnAnyTouch { vm.clearMessage() }
     ) {
     Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("分流", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    "统一管理规则、设备策略与域名策略",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = { showPolicySettings = true }) {
+                GwIcon(
+                    GwIcon.Settings,
+                    Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = "策略设置"
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
         SegmentedControl(
             options = listOf("设备策略", "规则", "域名策略"),
             selectedIndex = section,
@@ -108,12 +150,7 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
                 com.mihomo.gateway.ui.domain.DomainPolicyScreen()
             }
         } else {
-            SummaryLine(state, invalidTargets.size)
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = { showSimulator = true },
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("规则命中测试") }
+            SummaryLine(state, invalidTargets.size) { showSimulator = true }
             if (state.mode != "rule") ModeWarning(state.mode)
 
             Spacer(Modifier.height(10.dp))
@@ -153,6 +190,7 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
                     conflicts = state.conflicts,
                     conflictDetails = state.conflictDetails,
                     invalidTargets = invalidTargets,
+                    targetLabels = state.targetLabels,
                     onToggle = vm::setEnabled,
                     onMove = vm::move,
                     onDelete = vm::delete,
@@ -204,6 +242,7 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
     if (showAdd) {
         AddRuleDialog(
             targets = state.targets,
+            targetLabels = state.targetLabels,
             initial = null,
             onDismiss = { showAdd = false },
             onSave = { kind, value, target, noResolve ->
@@ -215,6 +254,7 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
     editingRule?.let { rule ->
         AddRuleDialog(
             targets = state.targets,
+            targetLabels = state.targetLabels,
             initial = rule,
             onDismiss = { editingRule = null },
             onSave = { kind, value, target, noResolve ->
@@ -241,36 +281,52 @@ fun RulesScreen(vm: RulesViewModel = viewModel()) {
     }
 }
 
-/** 汇总收敛成一行：条数 · 启用 · 重复 · 生效状态。 */
+/** 汇总收敛成一行：条数 · 启用 · 重复 · 状态，并提供命中测试入口。 */
 @Composable
-private fun SummaryLine(state: RulesUiState, invalidTargetCount: Int) {
+private fun SummaryLine(
+    state: RulesUiState,
+    invalidTargetCount: Int,
+    onSimulate: () -> Unit
+) {
     val enabled = state.custom.count { it.enabled }
     val warn = warningColor()
     val ok = successColor()
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
+    AppCard(
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        StatColumn("自定义", state.custom.size.toString())
-        Spacer(Modifier.width(18.dp))
-        StatColumn("启用", enabled.toString())
-        Spacer(Modifier.width(18.dp))
-        StatColumn(
-            "重复",
-            state.conflicts.size.toString(),
-            if (state.conflicts.isEmpty()) MaterialTheme.colorScheme.onSurface else warn
-        )
-        Spacer(Modifier.width(18.dp))
-        StatColumn(
-            "失效",
-            invalidTargetCount.toString(),
-            if (invalidTargetCount == 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
-        )
-        Spacer(Modifier.weight(1f))
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatColumn("自定义", state.custom.size.toString())
+                Spacer(Modifier.width(12.dp))
+                StatColumn("启用", enabled.toString())
+                Spacer(Modifier.width(12.dp))
+                StatColumn(
+                    "重复",
+                    state.conflicts.size.toString(),
+                    if (state.conflicts.isEmpty()) MaterialTheme.colorScheme.onSurface else warn
+                )
+                Spacer(Modifier.width(12.dp))
+                StatColumn(
+                    "失效",
+                    invalidTargetCount.toString(),
+                    if (invalidTargetCount == 0) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.error
+                )
+            }
+            TextButton(
+                onClick = onSimulate,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+            ) {
+                Text("命中测试", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
         Text(
             when {
                 state.applying -> "应用中…"
@@ -302,16 +358,9 @@ private fun StatColumn(label: String, value: String, valueColor: Color = Materia
 @Composable
 private fun ModeWarning(mode: String) {
     Spacer(Modifier.height(6.dp))
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-    ) {
-        Text(
-            "当前为${if (mode == "global") "全局" else "直连"}模式，规则不会生效；请到「设置 → 网关 → 运行模式」切回规则",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error
-        )
-    }
+    NoticeCard(
+        title = "当前为${if (mode == "global") "全局" else "直连"}模式，规则不会生效；请到「设置 → 网关 → 运行模式」切回规则",
+        accent = MaterialTheme.colorScheme.error,
+        titleColor = MaterialTheme.colorScheme.error
+    )
 }

@@ -56,6 +56,56 @@ object ProxyCatalog {
             ?: groups.firstOrNull()?.name
     }
 
+    /**
+     * 统一解析当前生效的主链路：优先顶层 Selector，其次顶层可见组，沿 now 链下钻到最终节点。
+     * 忽略 GLOBAL、__dev_/__dom_ 内部组以及提醒节点，供首页/诊断/连接页共用。
+     */
+    data class CurrentNode(val groupName: String?, val nodeName: String?)
+
+    fun resolveCurrentNode(proxies: List<ProxyNode>): CurrentNode {
+        val byName = proxies.associateBy { it.name }
+        val visibleGroups = proxies.filter {
+            it.isGroup && it.name != "GLOBAL" && !isInternalGroup(it.name)
+        }
+        val active = visibleGroups.filter { !it.now.isNullOrBlank() }
+        if (active.isEmpty()) return CurrentNode(null, null)
+        val selectable = active.filter { !isInfoNode(it.now.orEmpty()) }
+        val nested = visibleGroups.flatMap { it.all }.toSet()
+        val topSelectable = selectable.filter { it.name !in nested }
+        val selectorTypes = setOf("selector", "select")
+        val start = topSelectable.firstOrNull { it.type.lowercase() in selectorTypes }
+            ?: topSelectable.firstOrNull()
+            ?: topSelectable.firstOrNull { it.name == "自动选择" }
+            ?: topSelectable.firstOrNull()
+            ?: active.firstOrNull { it.name == "自动选择" }
+            ?: active.firstOrNull()
+            ?: return CurrentNode(null, null)
+        var current = start.now
+        val seen = mutableSetOf<String>()
+        while (current != null && seen.add(current)) {
+            val next = byName[current]
+            if (next?.isGroup == true) current = next.now else break
+        }
+        return CurrentNode(start.name, current?.takeUnless { isInfoNode(it) })
+    }
+
+    /** 从指定组（或节点名）沿 now 链下钻到最终真实节点；找不到时返回 null。 */
+    fun resolveNodeFromGroup(proxies: List<ProxyNode>, groupName: String): String? {
+        if (groupName.isBlank()) return null
+        val byName = proxies.associateBy { it.name }
+        var current: String? = groupName
+        val seen = mutableSetOf<String>()
+        while (current != null && seen.add(current)) {
+            val node = byName[current] ?: return null
+            if (node.isGroup) {
+                current = node.now
+            } else {
+                return current.takeUnless { isInfoNode(it) }
+            }
+        }
+        return null
+    }
+
     fun targetNames(
         proxies: List<ProxyNode>,
         includeNodes: Boolean = true,

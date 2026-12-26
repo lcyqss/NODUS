@@ -400,22 +400,17 @@ class SettingsViewModel(
                 backup.settings?.let { s ->
                     val current = settings.value
                     val restoredSubs = s.subscriptions ?: current.subscriptions
-                    val restoredIds = com.mihomo.gateway.model.SubscriptionCodec
-                        .decode(restoredSubs)
-                        .map { it.id }
-                        .toSet()
-                    val activeId = (s.templateSubId ?: s.activeSubId ?: current.templateId)
-                        .takeIf { it.isNotBlank() && it in restoredIds }
-                        ?: current.templateId.takeIf { it in restoredIds }
-                        ?: restoredIds.firstOrNull().orEmpty()
-                    val fallbackId = (s.fallbackSubId ?: current.fallbackSubId)
-                        .takeIf { it.isNotBlank() && it != activeId && it in restoredIds }
-                        .orEmpty()
-                    val activeName = BackupCodec.activeSubName(
-                        restoredSubs,
-                        activeId,
-                        s.subName ?: current.subName
+                    val resolved = com.mihomo.gateway.model.SubscriptionSelection.resolveRestore(
+                        restoredSubs = restoredSubs,
+                        requestedTemplateId = s.templateSubId,
+                        requestedActiveId = s.activeSubId,
+                        requestedFallbackId = s.fallbackSubId,
+                        requestedName = s.subName,
+                        current = current
                     )
+                    val activeId = resolved.activeId
+                    val activeName = resolved.activeName
+                    val fallbackId = resolved.fallbackId
                     store.update { c ->
                         val nextUdpProxy = s.udpProxy ?: c.udpProxy
                         val nextUdpAll = if (nextUdpProxy) {
@@ -423,13 +418,9 @@ class SettingsViewModel(
                         } else {
                             false
                         }
-                        c.copy(
+                        val merged = c.copy(
                             subscriptionUrl = s.subscriptionUrl ?: c.subscriptionUrl,
-                            subName = activeName,
                             subscriptions = restoredSubs,
-                            activeSubId = activeId,
-                            templateSubId = activeId,
-                            fallbackSubId = fallbackId,
                             autoFailover = s.autoFailover ?: c.autoFailover,
                             ipMode = s.ipMode
                                 ?.let { raw -> runCatching { IpMode.valueOf(raw) }.getOrNull() }
@@ -457,6 +448,15 @@ class SettingsViewModel(
                             autoCleanIdle = s.autoCleanIdle ?: c.autoCleanIdle,
                             autoCleanThreshold = s.autoCleanThreshold ?: c.autoCleanThreshold
                         )
+                        if (activeId.isBlank()) {
+                            com.mihomo.gateway.model.SubscriptionSelection.clear(
+                                merged, fallbackId = fallbackId
+                            )
+                        } else {
+                            com.mihomo.gateway.model.SubscriptionSelection.activate(
+                                merged, activeId, activeName, fallbackId
+                            )
+                        }
                     }
                 }
 

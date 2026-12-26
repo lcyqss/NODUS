@@ -3,11 +3,14 @@ package com.mihomo.gateway.ui.connections
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.mihomo.gateway.ui.theme.AppRadius
+import com.mihomo.gateway.ui.theme.LocalAppDarkTheme
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -15,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,9 +43,12 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mihomo.gateway.data.catalog.NodeDisplayNames
 import com.mihomo.gateway.model.ConnectionInfo
 import com.mihomo.gateway.ui.components.EmptyState
 
@@ -71,11 +76,31 @@ private class GNode(
 private val NodeWidth = 172.dp
 private val NodeHeight = 50.dp
 
+/**
+ * 双指缩放 + 平移的坐标换算：以手势中心（centroid）为锚点，
+ * 让手指下的图形节点保持在手指下方，再叠加本次平移量。
+ */
+internal fun zoomAround(
+    centroid: Offset,
+    pan: Offset,
+    zoom: Float,
+    scale: Float,
+    offset: Offset,
+    minScale: Float = 0.3f,
+    maxScale: Float = 2.5f
+): Pair<Float, Offset> {
+    val oldScale = scale.coerceAtLeast(0.01f)
+    val newScale = (oldScale * zoom).coerceIn(minScale, maxScale)
+    val focusInWorld = (centroid - offset) / oldScale
+    return newScale to (centroid - focusInWorld * newScale + pan)
+}
+
 @Composable
 fun TopologyGraph(
     connections: List<ConnectionInfo>,
     labelOf: (String) -> String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    nodeNames: Map<String, String> = emptyMap()
 ) {
     if (connections.isEmpty()) {
         EmptyState("暂无活动连接，无法生成拓扑")
@@ -87,16 +112,33 @@ fun TopologyGraph(
     var expandedClients by remember { mutableStateOf<Set<String>>(emptySet()) }
     var scale by remember { mutableFloatStateOf(0.9f) }
     var offset by remember { mutableStateOf(Offset(0f, 0f)) }
-    var portsOpen by remember { mutableStateOf(false) }
     var requestFit by remember { mutableStateOf(false) }
 
     val density = LocalDensity.current
     val defaultCollapsed = remember(connections) {
         connections.map { "g:${it.chains.getOrNull(1) ?: "DIRECT"}" }.toSet()
     }
+    val graphIndex = remember(connections, labelOf, nodeNames) {
+        val full = buildGraph(connections, emptySet(), emptySet(), labelOf, nodeNames)
+        val collapsible = mutableSetOf<String>()
+        val clients = mutableSetOf<String>()
+        fun walk(node: GNode) {
+            when {
+                node.kind == NodeKind.CLIENT -> if (node.portCount > 0) clients += node.id
+                node.expandable && node.kind != NodeKind.ROOT -> collapsible += node.id
+            }
+            node.children.forEach(::walk)
+        }
+        walk(full)
+        collapsible to clients
+    }
+    val collapsibleIds = graphIndex.first
+    val clientIds = graphIndex.second
     val activeCollapsed = collapsed ?: defaultCollapsed
-    val tree = remember(connections, activeCollapsed, expandedClients) {
-        buildGraph(connections, activeCollapsed, expandedClients, labelOf)
+    val allNodesExpanded = activeCollapsed.isEmpty()
+    val allPortsExpanded = clientIds.isNotEmpty() && expandedClients.containsAll(clientIds)
+    val tree = remember(connections, activeCollapsed, expandedClients, nodeNames) {
+        buildGraph(connections, activeCollapsed, expandedClients, labelOf, nodeNames)
     }
     val nodes = remember(tree, density) { flatten(tree, density) }
 
@@ -104,7 +146,7 @@ fun TopologyGraph(
     val surface = MaterialTheme.colorScheme.surface
     val onSurface = MaterialTheme.colorScheme.onSurface
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val palette = if (isSystemInDarkTheme()) DarkNodePalette else LightNodePalette
+    val palette = if (LocalAppDarkTheme.current) DarkNodePalette else LightNodePalette
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         fun fit(): Pair<Float, Offset> {
@@ -151,10 +193,14 @@ fun TopologyGraph(
             modifier = Modifier
                 .fillMaxSize()
                 .clipToBounds()
+                .semantics {
+                    contentDescription = "拓扑图，${connections.size} 条连接，${nodes.size} 个节点"
+                }
                 .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(0.3f, 2.5f)
-                        offset += pan
+                    detectTransformGestures { centroid, pan, zoom, _ ->
+                        val (newScale, newOffset) = zoomAround(centroid, pan, zoom, scale, offset)
+                        scale = newScale
+                        offset = newOffset
                     }
                 }
                 .pointerInput(nodes) {
@@ -301,57 +347,70 @@ fun TopologyGraph(
             }
         }
 
-        val controlShape = RoundedCornerShape(14.dp)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(8.dp)
-                .clip(controlShape)
-                .background(surface.copy(alpha = 0.90f))
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), controlShape)
-                .padding(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val clientIds = remember(nodes) {
-                nodes.filter { it.kind == NodeKind.CLIENT && it.portCount > 0 }.map { it.id }
+            GraphToolChip(
+                label = if (allNodesExpanded) "收起全部" else "展开全部",
+                active = !allNodesExpanded
+            ) {
+                collapsed = if (allNodesExpanded) collapsibleIds else emptySet()
+                requestFit = true
             }
-            TextButton(
-                onClick = {
-                    portsOpen = !portsOpen
-                    expandedClients = if (portsOpen) clientIds.toSet() else emptySet()
+            if (clientIds.isNotEmpty()) {
+                GraphToolChip(
+                    label = if (allPortsExpanded) "收起端口" else "展开端口",
+                    active = allPortsExpanded
+                ) {
+                    expandedClients = if (allPortsExpanded) emptySet() else clientIds
                     requestFit = true
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-            ) { Text(if (portsOpen) "收起端口" else "展开端口", style = MaterialTheme.typography.labelSmall) }
-            TextButton(
-                onClick = {
-                    collapsed = emptySet()
-                    expandedClients = emptySet()
-                    requestFit = true
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-            ) { Text("展开全部", style = MaterialTheme.typography.labelSmall) }
-            TextButton(
-                onClick = {
-                    val (s, o) = fit()
-                    scale = s
-                    offset = o
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-            ) { Text("重置", style = MaterialTheme.typography.labelSmall) }
+                }
+            }
+            GraphToolChip(label = "适配") {
+                val (s, o) = fit()
+                scale = s
+                offset = o
+            }
         }
+    }
+}
 
+@Composable
+private fun GraphToolChip(
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(AppRadius.small)
+    val color = if (active) MaterialTheme.colorScheme.primary
+    else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(shape)
+            .background(
+                if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+            )
+            .border(
+                1.dp,
+                if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                shape
+            )
+            .clickable(onClickLabel = label, onClick = onClick)
+            .padding(horizontal = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
         Text(
-            "点节点展开/折叠 · 拖动平移 · 双指缩放",
+            label,
             style = MaterialTheme.typography.labelSmall,
-            color = labelColor,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(10.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(surface.copy(alpha = 0.88f))
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+            color = color,
+            maxLines = 1
         )
     }
 }
@@ -503,7 +562,8 @@ private fun buildGraph(
     connections: List<ConnectionInfo>,
     collapsed: Set<String>,
     expandedClients: Set<String>,
-    labelOf: (String) -> String
+    labelOf: (String) -> String,
+    nodeNames: Map<String, String>
 ): GNode {
     val root = GNode("root", "网关", null, NodeKind.ROOT)
     root.count = connections.size
@@ -522,7 +582,7 @@ private fun buildGraph(
         if (collapsed.contains(groupNode.id)) return@groupLoop
 
         groupConns.groupBy { it.chains.getOrNull(0) ?: "DIRECT" }.forEach proxyLoop@{ (proxy, proxyConns) ->
-            val proxyNode = GNode("p:$group/$proxy", proxy, null, NodeKind.PROXY)
+            val proxyNode = GNode("p:$group/$proxy", NodeDisplayNames.resolve(proxy, nodeNames), null, NodeKind.PROXY)
             proxyNode.count = proxyConns.size
             proxyNode.idleCount = proxyConns.count { it.inactive }
             proxyNode.traffic = proxyConns.sumOf { it.upload + it.download }
@@ -603,10 +663,4 @@ private fun flatten(root: GNode, density: Density): List<GNode> {
     }
     shiftAndCollect(root)
     return result
-}
-
-private fun groupLabel(group: String): String = when (group) {
-    "DIRECT" -> "直连"
-    "REJECT" -> "拦截"
-    else -> group
 }

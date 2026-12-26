@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,8 +50,10 @@ import com.mihomo.gateway.model.DeviceRoutingMode
 import com.mihomo.gateway.model.DeviceSelector
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
+import com.mihomo.gateway.ui.components.AppCard
 import com.mihomo.gateway.ui.components.SubPageHeader
 import com.mihomo.gateway.ui.components.branchStatusSummary
+import com.mihomo.gateway.ui.theme.AppSpacing
 
 /**
  * 设备策略编辑页：全屏表单，避免弹窗内滚动和拥挤。
@@ -75,6 +76,12 @@ fun DevicePolicyEditorPage(
     branchStatus: BranchSnapshot? = null,
     onRefreshBranch: (() -> Unit)? = null
 ) {
+    val initialMaxDelay = remember(draft) {
+        if (draft.maxDelayMs > 0) draft.maxDelayMs.toString() else ""
+    }
+    val initialSchedule = remember(draft) {
+        if (draft.scheduleIntervalSec > 0) draft.scheduleIntervalSec.toString() else ""
+    }
     var mac by remember { mutableStateOf(draft.mac) }
     var mode by remember { mutableStateOf(draft.mode) }
     var label by remember { mutableStateOf(draft.label) }
@@ -83,27 +90,39 @@ fun DevicePolicyEditorPage(
     var primaryInvalid by remember { mutableStateOf(false) }
     var fallbackInvalid by remember { mutableStateOf(false) }
     var enabled by remember { mutableStateOf(draft.enabled) }
-    var maxDelay by remember { mutableStateOf(if (draft.maxDelayMs > 0) draft.maxDelayMs.toString() else "") }
-    var scheduleInterval by remember {
-        mutableStateOf(if (draft.scheduleIntervalSec > 0) draft.scheduleIntervalSec.toString() else "")
-    }
+    var maxDelay by remember { mutableStateOf(initialMaxDelay) }
+    var scheduleInterval by remember { mutableStateOf(initialSchedule) }
     var showDevices by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+    val hasUnsavedEdits = mac != draft.mac ||
+        mode != draft.mode ||
+        label != draft.label ||
+        primaryExpr != draft.primary.expr ||
+        fallbackExpr != draft.fallback.expr ||
+        enabled != draft.enabled ||
+        maxDelay != initialMaxDelay ||
+        scheduleInterval != initialSchedule
+    val requestBack = {
+        if (hasUnsavedEdits) showDiscardConfirm = true else onBack()
+    }
 
-    BackHandler(onBack = onBack)
+    BackHandler(onBack = requestBack)
 
     Column(Modifier.fillMaxSize().imePadding()) {
-        SubPageHeader(
-            title = if (draft.mac.isBlank()) "添加设备策略" else "编辑设备策略",
-            subtitle = "按设备 MAC 生效，条件不满足时回落",
-            onBack = onBack
-        )
+        Box(Modifier.padding(horizontal = AppSpacing.lg)) {
+            SubPageHeader(
+                title = if (draft.mac.isBlank()) "添加设备策略" else "编辑设备策略",
+                subtitle = "按设备 MAC 生效，条件不满足时回落",
+                onBack = requestBack
+            )
+        }
 
         Column(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = AppSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             EditorCard {
@@ -227,7 +246,7 @@ fun DevicePolicyEditorPage(
                 }
             }
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = onBack) { Text("取消") }
+            TextButton(onClick = requestBack) { Text("取消") }
             Spacer(Modifier.width(6.dp))
             Button(
                 enabled = !busy && mac.isNotBlank() &&
@@ -263,37 +282,41 @@ fun DevicePolicyEditorPage(
         )
     }
 
-    if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("删除策略？") },
-            text = { Text("将移除该设备的出口策略，之后它按普通规则走。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    onDelete()
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+    if (showDiscardConfirm) {
+        com.mihomo.gateway.ui.components.ConfirmDialog(
+            title = "放弃未保存修改？",
+            message = "设备、连接模式或节点条件已修改但尚未保存，返回后修改将丢失。",
+            confirmLabel = "放弃修改",
+            dismissLabel = "继续编辑",
+            destructive = true,
+            onConfirm = {
+                showDiscardConfirm = false
+                onBack()
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
-            }
+            onDismiss = { showDiscardConfirm = false }
+        )
+    }
+
+    if (confirmDelete) {
+        com.mihomo.gateway.ui.components.ConfirmDialog(
+            title = "删除策略？",
+            message = "将移除该设备的出口策略，之后它按普通规则走。",
+            confirmLabel = "删除",
+            destructive = true,
+            onConfirm = {
+                confirmDelete = false
+                onDelete()
+            },
+            onDismiss = { confirmDelete = false }
         )
     }
 }
 
 @Composable
 private fun EditorCard(content: @Composable () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(
-                1.dp,
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.15f),
-                RoundedCornerShape(14.dp)
-            )
-            .padding(14.dp)
+    AppCard(
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         content()
     }

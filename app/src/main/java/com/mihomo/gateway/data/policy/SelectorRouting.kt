@@ -1,7 +1,7 @@
 package com.mihomo.gateway.data.policy
 
 import com.mihomo.gateway.core.AppConfig
-import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.repo.ProxyRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -84,7 +84,7 @@ data class SelectorTarget(
  * 设备/域名共用的延迟切换器：只处理 strategy=LATENCY 的策略。
  */
 class SelectorEvaluator(
-    private val api: MihomoApi
+    private val proxies: ProxyRepository
 ) {
 
     private val lastEvaluated = mutableMapOf<String, Long>()
@@ -100,9 +100,9 @@ class SelectorEvaluator(
             it.maxDelayMs > 0 && it.primaryGroup.isNotBlank() && it.fallbackGroup.isNotBlank()
         }
         if (activeTargets.isEmpty()) return@withContext 0
-        val currentSelection = runCatching {
-            api.proxies().getOrNull()?.associate { it.name to it.now }
-        }.getOrNull()
+        val currentSelection = proxies.snapshot().getOrNull()
+            ?.nodes
+            ?.associate { it.name to it.now }
         activeTargets.forEach { target ->
             val interval = target.intervalSec.takeIf { it > 0 }
                 ?: defaultIntervalSec.coerceIn(30, 300)
@@ -112,7 +112,7 @@ class SelectorEvaluator(
             lastEvaluated[target.key] = now
 
             // 延迟探测失败时保持现状，不能把瞬时 API 错误误判为“主组不可用”
-            val delayResult = api.groupDelay(target.primaryGroup)
+            val delayResult = proxies.groupDelay(target.primaryGroup)
             if (delayResult.isFailure) return@forEach
             val delays = delayResult.getOrThrow()
             val best = delays.values.filter { it > 0 }.minOrNull() ?: -1
@@ -126,7 +126,7 @@ class SelectorEvaluator(
             if (now - (lastSwitched[target.key] ?: 0L) < 60_000L) {
                 return@forEach
             }
-            if (api.select(target.rootGroup, desired).isSuccess) {
+            if (proxies.select(target.rootGroup, desired).isSuccess) {
                 lastSwitched[target.key] = now
                 changed++
             }

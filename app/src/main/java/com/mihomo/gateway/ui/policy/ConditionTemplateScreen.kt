@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -33,10 +33,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.data.tags.TagExprParser
-import com.mihomo.gateway.data.catalog.DeviceTarget
 import com.mihomo.gateway.model.ConditionTemplate
 import com.mihomo.gateway.model.DevicePolicy
 import com.mihomo.gateway.model.DeviceSelector
+import com.mihomo.gateway.ui.components.AppCard
 import com.mihomo.gateway.ui.components.SubPageHeader
 import java.util.UUID
 
@@ -71,19 +71,15 @@ fun ConditionTemplateScreen(
         Spacer(Modifier.height(10.dp))
 
         if (templates.isEmpty()) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(16.dp)
-            ) {
-                Text("还没有条件模板", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Text(
-                    "在设备策略编辑页的条件区点「模板」→「保存当前条件为模板」",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            AppCard {
+                Column {
+                    Text("还没有条件模板", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "在设备策略编辑页的条件区点「模板」→「保存当前条件为模板」",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         } else {
             templates.forEachIndexed { index, template ->
@@ -134,19 +130,16 @@ fun ConditionTemplateScreen(
     }
 
     deleting?.let { template ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("删除模板？") },
-            text = { Text("删除「${template.name}」后，已套用它的设备策略不受影响。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.deleteTemplate(template.id)
-                    deleting = null
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+        com.mihomo.gateway.ui.components.ConfirmDialog(
+            title = "删除模板？",
+            message = "删除「${template.name}」后，已套用它的设备策略不受影响。",
+            confirmLabel = "删除",
+            destructive = true,
+            onConfirm = {
+                vm.deleteTemplate(template.id)
+                deleting = null
             },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text("取消") }
-            }
+            onDismiss = { deleting = null }
         )
     }
 
@@ -249,11 +242,13 @@ private fun TemplateRow(
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
+    AppCard(
+        contentPadding = PaddingValues(0.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp)
+    ) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -278,6 +273,7 @@ private fun TemplateRow(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
+    }
     }
 }
 

@@ -27,16 +27,44 @@ class NodePoolTest {
     }
 
     @Test
-    fun templateKeepsOriginalNameAndOtherSubscriptionsAreNamespaced() {
+    fun templateLocalKeepsOriginalNameAndOtherSubscriptionsAreNamespaced() {
         val template = NodePool.alias("sub-aaa", "HK-01", isTemplate = true, fingerprint = "a1b2c3d4")
         val other = NodePool.alias("sub-bbb", "HK-01", isTemplate = false, fingerprint = "a1b2c3d4")
         val changed = NodePool.alias("sub-aaa", "HK-01", isTemplate = true, fingerprint = "ffffffff")
-        assertTrue(template.startsWith(NodePool.ALIAS_PREFIX))
+        val legacy = NodePool.legacyAlias("sub-aaa", "HK-01", "a1b2c3d4")
+        val legacyChanged = NodePool.legacyAlias("sub-aaa", "HK-01", "ffffffff")
+        assertEquals("HK-01", template)
+        assertEquals(template, changed)
         assertTrue(other.startsWith(NodePool.ALIAS_PREFIX))
         assertNotEquals(template, other)
-        assertNotEquals(template, changed)
-        assertTrue(NodePool.isManagedAlias(template))
+        assertNotEquals(legacy, legacyChanged)
+        assertFalse(NodePool.isManagedAlias(template))
+        assertTrue(NodePool.isManagedAlias(other))
+        assertTrue(NodePool.isManagedAlias(legacy))
         assertTrue(other.endsWith("HK-01"))
+    }
+
+    @Test
+    fun legacyAliasResolvesToCanonicalTemplateNameAndDisplay() {
+        val legacy = NodePool.legacyAlias("sub-aaa", "HK-01", "a1b2c3d4")
+        val snapshot = NodePoolSnapshot(legacyAliases = mapOf(legacy to "HK-01"))
+        assertEquals("HK-01", snapshot.canonicalName(legacy))
+        assertEquals("HK-01", snapshot.canonicalName("HK-01"))
+
+        val names = NodeDisplayNames.map(
+            listOf(
+                NodeInfo(
+                    name = "HK-01",
+                    type = "ss",
+                    key = "sub-aaa:HK-01",
+                    sourceName = "HK-01",
+                    displayName = "HK-01",
+                    frozenAlias = legacy
+                )
+            )
+        )
+        assertEquals("HK-01", NodeDisplayNames.resolve("HK-01", names))
+        assertEquals("HK-01", NodeDisplayNames.resolve(legacy, names))
     }
 
     @Test

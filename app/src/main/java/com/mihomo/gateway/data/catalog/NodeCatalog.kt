@@ -24,16 +24,22 @@ data class NodeInfo(
     val sourceName: String = name,
     val subscriptionName: String = "",
     val displayName: String = sourceName,
-    val fromProvider: Boolean = false
+    val fromProvider: Boolean = false,
+    /** 枝干快照冻结定义时使用的唯一名称；模板本地节点为旧版内部别名。 */
+    val frozenAlias: String = name
 )
 
 data class NodePoolSnapshot(
     val revision: String = "",
     val templateSubscriptionId: String = "",
     val nodes: List<NodeInfo> = emptyList(),
-    /** 需要注入配置的节点定义，key 为内部代理名。 */
-    val definitions: Map<String, Map<String, Any?>> = emptyMap()
-)
+    /** 需要注入配置的节点定义，key 为内部代理名（模板本地节点为原始名，不会重复注入）。 */
+    val definitions: Map<String, Map<String, Any?>> = emptyMap(),
+    /** 旧模板内部别名 -> 当前规范节点名，用于兼容已保存的规则/固定目标。 */
+    val legacyAliases: Map<String, String> = emptyMap()
+) {
+    fun canonicalName(raw: String): String = legacyAliases[raw] ?: raw
+}
 
 data class DeviceTarget(
     val ip: String,
@@ -78,6 +84,7 @@ class NodeCatalogRepositoryImpl(
         val profiles = SubscriptionCodec.decode(current.subscriptions)
         val nodes = mutableListOf<NodeInfo>()
         val definitions = LinkedHashMap<String, Map<String, Any?>>()
+        val legacyAliases = linkedMapOf<String, String>()
         val revisionParts = mutableListOf<String>()
         val knownSourceNames = mutableSetOf<String>()
         profiles.forEach { profile ->
@@ -94,6 +101,11 @@ class NodeCatalogRepositoryImpl(
                     definition.fromProvider,
                     fingerprint
                 )
+                val frozenAlias = NodePool.legacyAlias(
+                    profile.id,
+                    definition.sourceName,
+                    fingerprint
+                )
                 val key = NodePool.key(profile.id, definition.sourceName)
                 nodes += NodeInfo(
                     name = alias,
@@ -107,12 +119,14 @@ class NodeCatalogRepositoryImpl(
                     } else {
                         "${definition.sourceName} · ${profile.name.take(12)}"
                     },
-                    fromProvider = definition.fromProvider
+                    fromProvider = definition.fromProvider,
+                    frozenAlias = frozenAlias
                 )
                 definitions[alias] = LinkedHashMap<String, Any?>(definition.fields).also {
                     it["name"] = alias
                 }
-                revisionParts += "$key=$alias:${definition.type}:${definition.fields.hashCode()}"
+                if (frozenAlias != alias) legacyAliases[frozenAlias] = alias
+                revisionParts += "$key=$alias/${frozenAlias}:${definition.type}:${definition.fields.hashCode()}"
             }
         }
         val existingKeys = nodes.map { it.key }.toSet()
@@ -129,7 +143,7 @@ class NodeCatalogRepositoryImpl(
                 .sorted()
                 .joinToString("|")
         )
-        NodePoolSnapshot(revision, activeId, distinctNodes, definitions)
+        NodePoolSnapshot(revision, activeId, distinctNodes, definitions, legacyAliases)
     }
 
     private fun digest(text: String): String = runCatching {
@@ -198,6 +212,7 @@ class NodeCatalogRepositoryImpl(
         } else {
             api.providers().getOrNull()
         }
+        // 这里直接依赖 api 而非 ProxyRepository，避免 ProxyRepository -> NodeCatalog 的循环依赖
         val live = if (configuredProviders.isEmpty()) {
             emptyList()
         } else {
@@ -230,6 +245,23 @@ class NodeCatalogRepositoryImpl(
     private companion object {
         const val PROVIDER_CACHE_MS = 30_000L
     }
+}
+
+/**
+ * 节点显示名解析：内部池别名仅用于 API/规则/收藏键，界面展示统一使用可读的 sourceName。
+ * 模板原始节点名不在池索引中时按原名显示。
+ */
+object NodeDisplayNames {
+    fun map(nodes: List<NodeInfo>): Map<String, String> = buildMap {
+        nodes.forEach { node ->
+            val label = node.displayName.ifBlank { node.sourceName.ifBlank { node.name } }
+            if (node.name.isNotBlank()) putIfAbsent(node.name, label)
+            if (node.frozenAlias.isNotBlank()) putIfAbsent(node.frozenAlias, label)
+        }
+    }
+
+    fun resolve(raw: String, names: Map<String, String>): String =
+        names[raw]?.takeIf { it.isNotBlank() } ?: raw
 }
 
 /**

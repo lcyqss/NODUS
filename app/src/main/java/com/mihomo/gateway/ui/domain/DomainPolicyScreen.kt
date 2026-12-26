@@ -1,40 +1,35 @@
 package com.mihomo.gateway.ui.domain
 
 import com.mihomo.gateway.ui.components.PolicyCard as SharedPolicyCard
-import com.mihomo.gateway.ui.components.PolicyCountChip
 import com.mihomo.gateway.ui.components.PolicySmallAction
+import com.mihomo.gateway.ui.components.PolicySummaryHeader
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,13 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.mihomo.gateway.data.store.BranchIds
 import com.mihomo.gateway.data.store.BranchSnapshot
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -65,10 +55,13 @@ import com.mihomo.gateway.model.DomainPolicyConflicts
 import com.mihomo.gateway.model.DomainTargetMode
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
+import com.mihomo.gateway.ui.components.AppCard
 import com.mihomo.gateway.ui.components.BottomMessage
+import com.mihomo.gateway.ui.components.SubPageHeader
 import com.mihomo.gateway.ui.components.branchStatusSummary
 import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
 import com.mihomo.gateway.ui.components.TargetPickerDialog
+import com.mihomo.gateway.ui.icons.GwIcon
 import com.mihomo.gateway.ui.policy.SelectorEditor
 
 @Composable
@@ -89,33 +82,33 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PolicyCountChip("${state.policies.size} 条策略")
-                    PolicyCountChip("${state.policies.count { it.enabled }} 条启用", highlighted = true)
+        PolicySummaryHeader(
+            totalLabel = "${state.policies.size} 条策略",
+            enabledLabel = "${state.policies.count { it.enabled }} 条启用",
+            subtitle = "按域名选择节点/条件，仅普通设备生效",
+            trailing = {
+                IconButton(onClick = {
+                    editingIsNew = true
+                    editing = vm.newPolicy()
+                }) {
+                    GwIcon(
+                        GwIcon.Plus,
+                        Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                        contentDescription = "添加域名策略"
+                    )
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "按域名选择节点/条件，仅普通设备生效",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
-            TextButton(onClick = {
-                editingIsNew = true
-                editing = vm.newPolicy()
-            }) { Text("添加") }
-        }
+        )
+
+        Spacer(Modifier.height(8.dp))
 
         if (conflicts.isNotEmpty()) {
-            Card(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+            AppCard(
+                modifier = Modifier.padding(vertical = 6.dp),
+                contentPadding = PaddingValues(0.dp)
+            ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         "域名重叠提示",
@@ -137,7 +130,10 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
         }
 
         if (state.policies.isEmpty()) {
-            Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            AppCard(
+                modifier = Modifier.padding(top = 8.dp),
+                contentPadding = PaddingValues(0.dp)
+            ) {
                 Column(Modifier.padding(16.dp)) {
                     Text("还没有域名策略", style = MaterialTheme.typography.bodyMedium)
                     Text(
@@ -149,15 +145,23 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
             }
         }
 
+        val matchCounts = remember(state.policies, state.nodes, state.tags) {
+            state.policies.associate { policy ->
+                val primary = vm.matchNodes(policy.primary.expr).size
+                val fallback = if (policy.fallback.expr == null) 0
+                else vm.matchNodes(policy.fallback.expr).size
+                policy.id to (primary to fallback)
+            }
+        }
         state.policies.forEach { policy ->
-            val primaryCount = vm.matchNodes(policy.primary.expr).size
-            val fallbackCount = if (policy.fallback.expr == null) 0
-            else vm.matchNodes(policy.fallback.expr).size
+            val (primaryCount, fallbackCount) = matchCounts[policy.id] ?: (0 to 0)
             DomainPolicyListCard(
                 policy = policy,
                 tags = state.tags,
                 primaryCount = primaryCount,
                 fallbackCount = fallbackCount,
+                activeNode = state.activeNodes[policy.id],
+                targetLabels = state.targetLabels,
                 branch = state.branchStatuses[BranchIds.domain(policy.id)],
                 onToggle = { vm.setEnabled(policy, it) },
                 onClick = {
@@ -174,7 +178,7 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     BottomMessage(
         message = state.message,
         onDismiss = vm::clearMessage,
-        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp, start = 16.dp, end = 16.dp)
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
     )
     }
 
@@ -184,6 +188,7 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
                 initial = policy,
                 isNew = editingIsNew,
                 targets = state.targets,
+                targetLabels = state.targetLabels,
                 tags = state.tags,
                 templates = state.templates,
                 matchNodes = vm::matchNodes,
@@ -202,19 +207,16 @@ fun DomainPolicyScreen(vm: DomainPolicyViewModel = viewModel()) {
     }
 
     confirmDelete?.let { policy ->
-        AlertDialog(
-            onDismissRequest = { confirmDelete = null },
-            title = { Text("删除域名策略") },
-            text = { Text("确定删除「${policy.displayName}」吗？") },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.delete(policy)
-                    confirmDelete = null
-                }) { Text("删除") }
+        com.mihomo.gateway.ui.components.ConfirmDialog(
+            title = "删除域名策略",
+            message = "确定删除「${policy.displayName}」吗？",
+            confirmLabel = "删除",
+            destructive = true,
+            onConfirm = {
+                vm.delete(policy)
+                confirmDelete = null
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = null }) { Text("取消") }
-            }
+            onDismiss = { confirmDelete = null }
         )
     }
 }
@@ -230,9 +232,10 @@ private fun targetSummary(
     policy: DomainPolicy,
     tags: List<NodeTag>,
     primaryCount: Int,
-    fallbackCount: Int
+    fallbackCount: Int,
+    targetLabels: Map<String, String> = emptyMap()
 ): String = when (policy.mode) {
-    DomainTargetMode.EXISTING -> "目标 ${policy.existingTarget}"
+    DomainTargetMode.EXISTING -> "目标 ${targetLabels[policy.existingTarget]?.takeIf { it.isNotBlank() } ?: policy.existingTarget}"
     DomainTargetMode.SELECTOR -> {
         val primary = if (policy.primary.expr == null) "全部节点"
         else selectorLabel(policy.primary.expr, tags)
@@ -257,6 +260,8 @@ private fun DomainPolicyListCard(
     tags: List<NodeTag>,
     primaryCount: Int,
     fallbackCount: Int,
+    activeNode: String? = null,
+    targetLabels: Map<String, String> = emptyMap(),
     branch: BranchSnapshot?,
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit,
@@ -265,13 +270,14 @@ private fun DomainPolicyListCard(
     onDelete: () -> Unit
 ) {
     val detail = buildString {
-        append(targetSummary(policy, tags, primaryCount, fallbackCount))
+        append(targetSummary(policy, tags, primaryCount, fallbackCount, targetLabels))
         if (branch != null) append(" · ").append(branchStatusSummary(branch))
     }
     SharedPolicyCard(
         title = policy.displayName,
         subtitle = domainSummary(policy),
         detail = detail,
+        footnote = activeNode?.takeIf { policy.enabled }?.let { "当前出口：$it" },
         enabled = policy.enabled,
         onToggle = onToggle,
         onClick = onClick,
@@ -291,10 +297,11 @@ private fun DomainPolicyListCard(
 
 
 @Composable
-private fun DomainPolicyEditor(
+internal fun DomainPolicyEditor(
     initial: DomainPolicy,
     isNew: Boolean,
     targets: List<String>,
+    targetLabels: Map<String, String>,
     tags: List<NodeTag>,
     templates: List<ConditionTemplate>,
     matchNodes: (TagExpr?) -> List<com.mihomo.gateway.data.catalog.NodeInfo>,
@@ -304,7 +311,8 @@ private fun DomainPolicyEditor(
     branchStatus: BranchSnapshot? = null,
     onRefreshBranch: (() -> Unit)? = null,
     onSave: (DomainPolicy) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    enableBackHandling: Boolean = true
 ) {
     var name by remember { mutableStateOf(initial.name) }
     var mode by remember { mutableStateOf(initial.mode) }
@@ -317,40 +325,24 @@ private fun DomainPolicyEditor(
     var showTargets by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.94f)
-                .imePadding()
-                .padding(horizontal = 10.dp, vertical = 20.dp),
-            shape = RoundedCornerShape(28.dp),
-            tonalElevation = 6.dp
-        ) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (isNew) "添加域名策略" else "编辑域名策略",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = onDismiss) { Text("关闭") }
-                }
+    if (enableBackHandling) BackHandler(onBack = onDismiss)
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().imePadding()) {
+            Box(Modifier.padding(horizontal = 16.dp)) {
+                SubPageHeader(
+                    title = if (isNew) "添加域名策略" else "编辑域名策略",
+                    subtitle = "仅普通设备生效",
+                    onBack = onDismiss
+                )
+            }
 
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                     SectionLabel("名称")
                     OutlinedTextField(
                         value = name,
@@ -373,11 +365,29 @@ private fun DomainPolicyEditor(
                             }
                         )
                     }
-                    TextButton(onClick = {
-                        patterns = patterns.toMutableList().also {
-                            it.add(DomainPattern(DomainMatchKind.SUFFIX, ""))
-                        }
-                    }) { Text("＋ 添加域名") }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TextButton(onClick = {
+                            patterns = patterns.toMutableList().also {
+                                it.add(DomainPattern(DomainMatchKind.SUFFIX, ""))
+                            }
+                        }) { Text("＋ 添加域名") }
+                        TextButton(onClick = {
+                            val presets = listOf(
+                                "google.com", "googleapis.com", "gstatic.com",
+                                "googleusercontent.com", "googlevideo.com",
+                                "ytimg.com", "ggpht.com", "g.co"
+                            )
+                            val existing = patterns.map { it.value.trim().trimStart('.').lowercase() }.toSet()
+                            val missing = presets.filterNot { it in existing }
+                                .map { DomainPattern(DomainMatchKind.SUFFIX, it) }
+                            if (missing.isNotEmpty()) {
+                                patterns = patterns.toMutableList().also { it.addAll(missing) }
+                            }
+                        }) { Text("＋ Google 服务域名") }
+                    }
 
                     SectionLabel("目标")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -397,7 +407,7 @@ private fun DomainPolicyEditor(
                         OutlinedButton(
                             onClick = { showTargets = true },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("目标：$existingTarget") }
+                        ) { Text("目标：${targetLabels[existingTarget]?.takeIf { it.isNotBlank() } ?: existingTarget}") }
                     } else {
                         SelectorEditor(
                             primary = primary,
@@ -464,13 +474,14 @@ private fun DomainPolicyEditor(
                     }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onDismiss) { Text("取消") }
-                    TextButton(enabled = !busy, onClick = {
+                    Spacer(Modifier.width(6.dp))
+                    Button(enabled = !busy, onClick = save@{
                         val cleaned = patterns
                             .map { DomainPattern(it.kind, it.value.trim().trimStart('.')) }
                             .filter { it.value.isNotBlank() }
                         if (cleaned.isEmpty()) {
                             error = "至少填写一个域名"
-                            return@TextButton
+                            return@save
                         }
                         val invalid = cleaned.firstOrNull {
                             it.value.any(Char::isWhitespace) ||
@@ -480,11 +491,11 @@ private fun DomainPolicyEditor(
                         }
                         if (invalid != null) {
                             error = "域名格式不正确：${invalid.value}"
-                            return@TextButton
+                            return@save
                         }
                         if (mode == DomainTargetMode.EXISTING && existingTarget.isBlank()) {
                             error = "请选择目标"
-                            return@TextButton
+                            return@save
                         }
                         onSave(
                             initial.copy(
@@ -505,7 +516,6 @@ private fun DomainPolicyEditor(
                         )
                     }
                 }
-            }
         }
     }
 
@@ -513,6 +523,7 @@ private fun DomainPolicyEditor(
         TargetPickerDialog(
             targets = targets,
             current = existingTarget,
+            labels = targetLabels,
             onPick = {
                 existingTarget = it
                 showTargets = false

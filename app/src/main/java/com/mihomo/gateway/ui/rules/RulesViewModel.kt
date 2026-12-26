@@ -9,6 +9,7 @@ import com.mihomo.gateway.data.config.ConfigCoordinator
 import com.mihomo.gateway.data.policy.PolicyPathResult
 import com.mihomo.gateway.data.policy.PolicyPathSimulator
 import com.mihomo.gateway.data.policy.ProxyCatalog
+import com.mihomo.gateway.data.repo.ProxyRepository
 import com.mihomo.gateway.data.repo.RuleRepository
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.di.AppContainer
@@ -33,6 +34,8 @@ data class RulesUiState(
     /** 重复规则 key → 订阅/域名策略中的匹配描述。 */
     val conflictDetails: Map<String, String> = emptyMap(),
     val targets: List<String> = emptyList(),
+    /** 目标原始名（含池别名）→ 界面显示名，避免目标选择器暴露内部别名。 */
+    val targetLabels: Map<String, String> = emptyMap(),
     /** 当前订阅实际可用的全部策略目标（含未进入选择器截断列表的节点）；内核不可用时为空。 */
     val knownTargets: Set<String> = emptySet(),
     val mode: String = "rule",
@@ -49,7 +52,8 @@ class RulesViewModel(
     private val ruleRepository: RuleRepository = AppContainer.rules,
     private val configCoordinator: ConfigCoordinator = AppContainer.configCoordinator,
     private val settings: SettingsStore = AppContainer.settings,
-    private val neighbors: NeighborResolver = AppContainer.neighbors
+    private val neighbors: NeighborResolver = AppContainer.neighbors,
+    private val proxies: ProxyRepository = AppContainer.proxies
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(RulesUiState())
@@ -94,15 +98,17 @@ class RulesViewModel(
                 _state.value = _state.value.copy(loading = false, error = it.message)
                 return@launch
             }
-            val proxiesResult = api.proxies().getOrNull()
-            val proxies = proxiesResult.orEmpty()
-            val targets = ProxyCatalog.targetNames(proxies)
-            val knownTargets = if (proxiesResult == null) {
+            val proxySnapshot = proxies.snapshot().getOrNull()
+            val proxyNodes = proxySnapshot?.nodes.orEmpty()
+            val targets = ProxyCatalog.targetNames(proxyNodes)
+            val targetLabels = proxySnapshot?.displayNames.orEmpty()
+            val knownTargets = if (proxySnapshot == null) {
                 emptySet()
             } else {
                 buildSet {
                     addAll(targets)
-                    proxies.forEach { if (!it.isGroup && it.name.isNotBlank()) add(it.name) }
+                    addAll(targetLabels.keys)
+                    proxyNodes.forEach { if (!it.isGroup && it.name.isNotBlank()) add(it.name) }
                 }
             }
             val mode = api.configs().getOrNull()?.mode ?: "rule"
@@ -120,6 +126,7 @@ class RulesViewModel(
                 conflicts = conflicts,
                 conflictDetails = conflictDetails,
                 targets = targets,
+                targetLabels = targetLabels,
                 knownTargets = knownTargets,
                 mode = mode,
                 loading = false,

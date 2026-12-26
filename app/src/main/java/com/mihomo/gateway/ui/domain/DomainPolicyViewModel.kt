@@ -4,12 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihomo.gateway.data.catalog.NodeInfo
 import com.mihomo.gateway.data.config.ConfigCommit
+import com.mihomo.gateway.data.policy.SelectorCompiler
 import com.mihomo.gateway.data.store.BranchSnapshot
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.data.store.BranchIds
 import com.mihomo.gateway.model.ConditionTemplate
 import com.mihomo.gateway.model.DomainPolicy
 import com.mihomo.gateway.model.DomainPolicyCodec
+import com.mihomo.gateway.model.DomainTargetMode
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,9 +24,11 @@ import java.util.UUID
 data class DomainPolicyUiState(
     val policies: List<DomainPolicy> = emptyList(),
     val targets: List<String> = emptyList(),
+    val targetLabels: Map<String, String> = emptyMap(),
     val tags: List<NodeTag> = emptyList(),
     val templates: List<ConditionTemplate> = emptyList(),
     val nodes: List<NodeInfo> = emptyList(),
+    val activeNodes: Map<String, String> = emptyMap(),
     val branchStatuses: Map<String, BranchSnapshot> = emptyMap(),
     val busy: Boolean = false,
     val message: String? = null
@@ -34,6 +38,7 @@ class DomainPolicyViewModel : ViewModel() {
 
     private val repo = AppContainer.domainPolicies
     private val settings = AppContainer.settings
+    private val proxies = AppContainer.proxies
     private val catalog = AppContainer.nodeCatalog
     private val tags = AppContainer.nodeTags
     private val branchSnapshots = AppContainer.branchSnapshots
@@ -61,16 +66,51 @@ class DomainPolicyViewModel : ViewModel() {
 
     fun refresh() {
         viewModelScope.launch {
-            val nodes = runCatching { catalog.nodes() }.getOrDefault(emptyList())
+            val pool = runCatching { catalog.snapshot() }
+                .getOrDefault(com.mihomo.gateway.data.catalog.NodePoolSnapshot())
+            val nodes = pool.nodes
             val allTags = runCatching { tags.allTags(nodes) }.getOrDefault(emptyList())
             val targets = runCatching { repo.existingTargets() }.getOrDefault(emptyList())
+            val targetLabels = proxies.snapshot().getOrNull()?.displayNames.orEmpty()
+            val policies = DomainPolicyCodec.decode(settings.settings.first().domainPolicies)
+                .sortedBy { it.order }
+                .map { policy ->
+                    if (policy.mode == DomainTargetMode.EXISTING) {
+                        policy.copy(existingTarget = pool.canonicalName(policy.existingTarget))
+                    } else {
+                        policy
+                    }
+                }
             _state.value = _state.value.copy(
+                policies = policies,
                 nodes = nodes,
                 tags = allTags,
                 targets = targets,
+                targetLabels = targetLabels,
+                activeNodes = loadActiveNodes(policies),
                 branchStatuses = loadBranchStatuses()
             )
         }
+    }
+
+    /** 解析每条启用策略当前实际生效的出口节点，供策略卡片展示。 */
+    private suspend fun loadActiveNodes(policies: List<DomainPolicy>): Map<String, String> {
+        if (policies.isEmpty()) return emptyMap()
+        val snapshot = proxies.snapshot().getOrNull() ?: return emptyMap()
+        return policies.mapNotNull { policy ->
+            if (!policy.enabled) return@mapNotNull null
+            val candidates = when (policy.mode) {
+                DomainTargetMode.EXISTING -> listOf(policy.existingTarget)
+                DomainTargetMode.SELECTOR -> listOf(
+                    policy.groupName,
+                    policy.groupName + SelectorCompiler.PRIMARY_SUFFIX,
+                    policy.groupName + SelectorCompiler.FALLBACK_SUFFIX
+                )
+            }
+            val raw = candidates.firstNotNullOfOrNull { snapshot.resolveNodeFromGroup(it) }
+                ?: return@mapNotNull null
+            policy.id to snapshot.label(raw)
+        }.toMap()
     }
 
     fun matchNodes(expr: TagExpr?): List<NodeInfo> {

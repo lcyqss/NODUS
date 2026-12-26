@@ -3,10 +3,7 @@ package com.mihomo.gateway.data.config
 import com.mihomo.gateway.core.AppConfig
 import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
-import com.mihomo.gateway.data.catalog.NodePool
 import com.mihomo.gateway.data.policy.DevicePolicyApplier
-import com.mihomo.gateway.data.policy.PolicyRuleCompiler
-import com.mihomo.gateway.data.policy.toPolicyRule
 import com.mihomo.gateway.data.policy.DomainPolicyApplier
 import com.mihomo.gateway.data.repo.RuleRepository
 import com.mihomo.gateway.data.store.BranchSnapshotStore
@@ -33,6 +30,16 @@ class ConfigCoordinator(
     private val base: String = AppConfig.BASE_DIR
 ) {
 
+    private val pipeline = ConfigPipeline(
+        rules = rules,
+        devicePolicies = devicePolicies,
+        domainPolicies = domainPolicies,
+        nodeCatalog = nodeCatalog,
+        branchSnapshots = branchSnapshots,
+        snapshot = snapshot,
+        domainSnapshot = domainSnapshot
+    )
+
     suspend fun apply(reason: String): Result<ConfigCommit> = withContext(Dispatchers.IO) {
         try {
             applyLocked(reason)
@@ -49,46 +56,15 @@ class ConfigCoordinator(
             return Result.failure(IllegalStateException("读取配置失败"))
         }
 
-        val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
         val previousRules = snapshot.read()
         val previousDomainRules = domainSnapshot.read()
-        val baseWithRules = ConfigDocument.withCustomRules(current, previousRules, ruleLines, previousDomainRules)
-        val device = devicePolicies.renderContribution(baseWithRules).getOrElse {
-            return Result.failure(it)
-        }
-        val domain = domainPolicies.renderContribution().getOrElse {
-            return Result.failure(it)
-        }
-
-        val pool = nodeCatalog.snapshot()
         val previousInjected = branchSnapshots.injectedProxyNames()
-        val originalNames = ConfigDocument.proxyNames(current) - previousInjected
-        val extraProxies = (pool.definitions.values.toList() + branchSnapshots.proxyDefinitions())
-            .filter { proxy ->
-                val name = proxy["name"]?.toString().orEmpty()
-                name.isNotBlank() && name !in originalNames
-            }
-            .distinctBy { it["name"]?.toString() }
-        val poolAliases = pool.nodes
-            .filter { it.subscriptionId != pool.templateSubscriptionId }
-            .map { it.name }
-            .filter { NodePool.isManagedAlias(it) }
-        val compiled = ConfigCompiler.compile(
-            base = current,
-            sections = ManagedSections(
-                customRuleLines = ruleLines,
-                deviceGroups = device.groups,
-                deviceSubRules = device.subRules,
-                deviceListeners = device.listeners,
-                domainGroups = domain.groups,
-                domainRules = domain.rules
-            ),
+        val compiled = pipeline.compile(
+            baseText = current,
             previousCustomRules = previousRules,
             previousDomainRules = previousDomainRules,
-            extraProxies = extraProxies,
-            removeProxyNames = previousInjected,
-            poolAliasNames = poolAliases
-        )
+            removeProxyNames = previousInjected
+        ).getOrElse { return Result.failure(it) }
 
         val applied = transaction.mutate(
             reason = reason,
@@ -97,27 +73,25 @@ class ConfigCoordinator(
             if (original.trimEnd() != current.trimEnd()) {
                 throw IllegalStateException("配置已被其他操作修改，请重试")
             }
-            compiled to Unit
+            compiled.text to Unit
         }
         if (applied.isFailure) {
             return Result.failure(applied.exceptionOrNull()!!)
         }
-        branchSnapshots.recordInjectedProxyNames(
-            extraProxies.mapNotNull { it["name"]?.toString() }.toSet()
-        )
+
+        pipeline.recordInjected(compiled)
 
         // 配置已提交/重载：先落新快照，后续副作用失败也不会在下次应用时重复注入规则
-        val snapshotWritten = snapshot.write(ruleLines)
-        val domainSnapshotWritten = domainSnapshot.write(domain.rules)
+        val snapshotWritten = pipeline.writeSnapshots(compiled)
 
         // 配置可能未变化，但设备 IP / direct DNS 仍可能变化
-        devicePolicies.writeSideEffects(device).getOrElse {
+        devicePolicies.writeSideEffects(compiled.device).getOrElse {
             return Result.failure(it)
         }
         runCatching { devicePolicies.markApplied() }
         rules.markApplied()
-        if (snapshotWritten.isFailure || domainSnapshotWritten.isFailure) {
-            return Result.failure(IllegalStateException("保存规则快照失败"))
+        if (snapshotWritten.isFailure) {
+            return Result.failure(snapshotWritten.exceptionOrNull()!!)
         }
         return Result.success(applied.getOrThrow().commit)
     }

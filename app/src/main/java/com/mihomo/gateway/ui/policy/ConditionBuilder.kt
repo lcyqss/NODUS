@@ -1,11 +1,11 @@
 package com.mihomo.gateway.ui.policy
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -35,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.data.catalog.NodeInfo
 import com.mihomo.gateway.di.AppContainer
@@ -43,6 +41,7 @@ import com.mihomo.gateway.data.tags.TagExprParser
 import com.mihomo.gateway.model.ConditionTemplate
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
+import com.mihomo.gateway.ui.components.AppCard
 
 /** 可视化条件树：组统一 AND/OR，组/标签可单独取反，子组表达括号。 */
 enum class CondOp { AND, OR }
@@ -356,28 +355,14 @@ private fun GroupBlock(
         list.add(to, item)
         onChange(group.copy(children = list))
     }
-    val shape = RoundedCornerShape(if (depth == 0) 12.dp else 10.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(
-                if (depth == 0) MaterialTheme.colorScheme.surface
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            )
-            .then(
-                if (depth == 0) {
-                    Modifier.border(
-                        1.dp,
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
-                        shape
-                    )
-                } else {
-                    Modifier
-                }
-            )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+    var groupMenu by remember { mutableStateOf(false) }
+    AppCard(
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+        containerColor = if (depth == 0) MaterialTheme.colorScheme.surface
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        borderColor = if (depth == 0) MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
+        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -394,18 +379,50 @@ private fun GroupBlock(
             Spacer(Modifier.width(6.dp))
             OpChip("¬取反", group.negated) { onChange(group.copy(negated = !group.negated)) }
             Spacer(Modifier.weight(1f))
-            ArrowButton("↑", onMoveUp)
-            ArrowButton("↓", onMoveDown)
-            if (onDelete != null) {
-                Text(
-                    "×",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onDelete)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+            if (onMoveUp != null || onMoveDown != null || onDelete != null) {
+                Box {
+                    Text(
+                        "⋯",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { groupMenu = true }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    DropdownMenu(
+                        expanded = groupMenu,
+                        onDismissRequest = { groupMenu = false }
+                    ) {
+                        if (onMoveUp != null) {
+                            DropdownMenuItem(
+                                text = { Text("上移") },
+                                onClick = {
+                                    groupMenu = false
+                                    onMoveUp()
+                                }
+                            )
+                        }
+                        if (onMoveDown != null) {
+                            DropdownMenuItem(
+                                text = { Text("下移") },
+                                onClick = {
+                                    groupMenu = false
+                                    onMoveDown()
+                                }
+                            )
+                        }
+                        if (onDelete != null) {
+                            DropdownMenuItem(
+                                text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    groupMenu = false
+                                    onDelete()
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -512,6 +529,7 @@ private fun TagRow(
 ) {
     val name = tags.firstOrNull { it.id == tagId }?.name ?: "已删除标签"
     var menu by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -525,8 +543,7 @@ private fun TagRow(
             Text("¬", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
             Spacer(Modifier.width(3.dp))
         }
-        Box {
-            Row(
+        Box {            Row(
                 Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable { menu = true }
@@ -563,39 +580,61 @@ private fun TagRow(
             }
         }
         Spacer(Modifier.weight(1f))
-        ArrowButton("↑", onMoveUp)
-        ArrowButton("↓", onMoveDown)
         Text(
             "取反",
             style = MaterialTheme.typography.labelSmall,
             color = if (negated) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
+                .background(
+                    if (negated) MaterialTheme.colorScheme.error.copy(alpha = 0.10f)
+                    else MaterialTheme.colorScheme.surface
+                )
                 .clickable(onClick = onToggleNegated)
                 .padding(horizontal = 5.dp, vertical = 2.dp)
         )
-        Text(
-            "×",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.outline,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onDelete)
-                .padding(horizontal = 5.dp)
-        )
+        Box {
+            Text(
+                "⋯",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { moreMenu = true }
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            )
+            DropdownMenu(
+                expanded = moreMenu,
+                onDismissRequest = { moreMenu = false }
+            ) {
+                if (onMoveUp != null) {
+                    DropdownMenuItem(
+                        text = { Text("上移") },
+                        onClick = {
+                            moreMenu = false
+                            onMoveUp()
+                        }
+                    )
+                }
+                if (onMoveDown != null) {
+                    DropdownMenuItem(
+                        text = { Text("下移") },
+                        onClick = {
+                            moreMenu = false
+                            onMoveDown()
+                        }
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                    onClick = {
+                        moreMenu = false
+                        onDelete()
+                    }
+                )
+            }
+        }
     }
-}
-
-@Composable
-private fun ArrowButton(text: String, onClick: (() -> Unit)?) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelSmall,
-        color = if (onClick == null) MaterialTheme.colorScheme.outline
-        else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = (if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
-            .padding(horizontal = 5.dp, vertical = 2.dp)
-    )
 }
 
 @Composable

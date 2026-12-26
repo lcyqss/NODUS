@@ -82,4 +82,65 @@ class BranchSnapshotCodecTest {
         assertEquals(60 * 60_000L, BranchRefreshPolicy.backoffMs(20))
         assertEquals(60_000L, BranchRefreshPolicy.backoffMs(0))
     }
+
+    @Test
+    fun templateAliasMigrationOnlyMovesNodesWithUnchangedDefinition() {
+        val legacy = "__nodus_pool_sub_aaa_a1b2c3d4_HK-01"
+        val storedDef = mapOf(
+            "name" to legacy,
+            "type" to "ss",
+            "server" to "1.1.1.1",
+            "port" to 443
+        )
+        val currentSame = mapOf(
+            "name" to "HK-01",
+            "type" to "ss",
+            "server" to "1.1.1.1",
+            "port" to 443
+        )
+        val currentChanged = mapOf(
+            "name" to "HK-01",
+            "type" to "ss",
+            "server" to "2.2.2.2",
+            "port" to 443
+        )
+        val sameNode = BranchNode(
+            key = "sub:HK-01",
+            alias = legacy,
+            type = "ss",
+            sourceName = "HK-01",
+            definition = storedDef
+        )
+        val snapshots = listOf(
+            BranchSnapshot(
+                branchId = "dev:p1",
+                signature = "s1",
+                primary = listOf(sameNode)
+            ),
+            BranchSnapshot(
+                branchId = "dev:p2",
+                signature = "s2",
+                fallback = listOf(sameNode.copy(key = "sub:HK-02", sourceName = "HK-02"))
+            )
+        )
+
+        val same = migrateBranchSnapshotAliases(
+            snapshots = snapshots,
+            aliases = mapOf(legacy to "HK-01"),
+            currentDefinitions = mapOf("HK-01" to currentSame),
+            storedDefinitions = mapOf(legacy to storedDef)
+        )
+        assertEquals(2, same.migrated)
+        assertEquals("HK-01", same.snapshots[0].primary.single().alias)
+        assertEquals("HK-01", same.snapshots[1].fallback.single().alias)
+
+        val changed = migrateBranchSnapshotAliases(
+            snapshots = snapshots,
+            aliases = mapOf(legacy to "HK-01"),
+            currentDefinitions = mapOf("HK-01" to currentChanged),
+            storedDefinitions = mapOf(legacy to storedDef)
+        )
+        assertEquals(0, changed.migrated)
+        assertEquals(legacy, changed.snapshots[0].primary.single().alias)
+    }
 }

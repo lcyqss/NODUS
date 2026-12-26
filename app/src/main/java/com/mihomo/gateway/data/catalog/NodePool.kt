@@ -150,14 +150,25 @@ object NodePool {
     }
 
     /**
-     * 策略节点统一使用内部别名，避免与模板原始节点同名；
-     * 别名带节点定义指纹，同名节点参数变化后会得到新别名，旧枝干仍可保留旧定义。
+     * 策略节点命名规则：
+     * - 模板订阅的本地节点直接使用原始节点名，与基础配置中的定义保持一致，避免重复定义；
+     * - 模板 Provider 节点、其它订阅节点使用带定义指纹的内部别名，避免重名并保留旧枝干定义。
      */
     fun alias(
         subscriptionId: String,
         sourceName: String,
         isTemplate: Boolean = false,
         fromProvider: Boolean = false,
+        fingerprint: String = ""
+    ): String {
+        if (isTemplate && !fromProvider) return sourceName
+        return legacyAlias(subscriptionId, sourceName, fingerprint)
+    }
+
+    /** 旧版模板节点使用过的内部别名，用于旧规则/策略迁移与枝干快照冻结定义。 */
+    fun legacyAlias(
+        subscriptionId: String,
+        sourceName: String,
         fingerprint: String = ""
     ): String {
         val prefix = "$ALIAS_PREFIX${shortTag(subscriptionId)}_"

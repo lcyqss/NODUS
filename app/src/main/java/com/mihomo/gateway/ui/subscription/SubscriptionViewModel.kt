@@ -213,13 +213,8 @@ class SubscriptionViewModel(
                 }
             }
             profiles.switchTo(profile).onSuccess {
-                store.update {
-                    it.copy(
-                        activeSubId = profile.id,
-                        templateSubId = profile.id,
-                        subName = profile.name,
-                        fallbackSubId = it.fallbackSubId.takeUnless { fallback -> fallback == profile.id } ?: ""
-                    )
+                store.update { current ->
+                    com.mihomo.gateway.model.SubscriptionSelection.activate(current, profile.id, profile.name)
                 }
                 _message.value = "已设为模板：「${profile.name}」"
                 _refreshTick.value += 1
@@ -291,7 +286,7 @@ class SubscriptionViewModel(
         viewModelScope.launch {
             val current = store.settings.first()
             val next = if (current.fallbackSubId == profile.id) "" else profile.id
-            store.update { it.copy(fallbackSubId = next) }
+            store.update { com.mihomo.gateway.model.SubscriptionSelection.fallback(it, next) }
             _message.value = if (next.isBlank()) {
                 "已取消「${profile.name}」的默认备用"
             } else {
@@ -338,12 +333,9 @@ class SubscriptionViewModel(
             ?: return "；已开启自动故障切换，但默认备用不可用"
         return profiles.switchTo(target).fold(
             onSuccess = {
-                store.update {
-                    it.copy(
-                        activeSubId = target.id,
-                        templateSubId = target.id,
-                        subName = target.name,
-                        fallbackSubId = failed.id
+                store.update { current ->
+                    com.mihomo.gateway.model.SubscriptionSelection.activate(
+                        current, target.id, target.name, failed.id
                     )
                 }
                 _refreshTick.value += 1
@@ -429,7 +421,9 @@ class SubscriptionViewModel(
             }
             // 兼容字段：当前模板改链接/改名后同步，备份与旧版本读取保持一致
             if (profile.id == store.settings.first().templateId) {
-                store.update { it.copy(subName = savedName, subscriptionUrl = trimmed) }
+                store.update { current ->
+                    com.mihomo.gateway.model.SubscriptionSelection.legacyMeta(current, savedName, trimmed)
+                }
             }
             _message.value = if (urlChanged) "已保存，链接已变更，请重新更新" else "已保存"
         }
@@ -452,7 +446,7 @@ class SubscriptionViewModel(
             }.orEmpty()
             if (!wasActive) {
                 if (validFallbackId != current.fallbackSubId) {
-                    store.update { it.copy(fallbackSubId = validFallbackId) }
+                    store.update { com.mihomo.gateway.model.SubscriptionSelection.fallback(it, validFallbackId) }
                 }
                 val applyError = runCatching { configCoordinator.apply("删除订阅").exceptionOrNull() }
                     .getOrNull()
@@ -462,13 +456,9 @@ class SubscriptionViewModel(
                 return@launch
             }
             if (remaining.isEmpty()) {
-                store.update {
-                    it.copy(
-                        activeSubId = "",
-                        templateSubId = "",
-                        subName = "",
-                        subscriptionUrl = "",
-                        fallbackSubId = ""
+                store.update { saved ->
+                    com.mihomo.gateway.model.SubscriptionSelection.clear(
+                        saved, clearLegacyUrl = true
                     )
                 }
                 _message.value = "已删除当前订阅；节点仍是旧配置，导入新订阅后才会改变"
@@ -477,24 +467,21 @@ class SubscriptionViewModel(
             val fallback = remaining.firstOrNull { it.id == validFallbackId } ?: remaining.first()
             val usingConfiguredFallback = fallback.id == validFallbackId
             profiles.switchTo(fallback).onSuccess {
-                store.update {
-                    it.copy(
-                        activeSubId = fallback.id,
-                        templateSubId = fallback.id,
-                        subName = fallback.name,
-                        fallbackSubId = validFallbackId.takeUnless { id -> id == fallback.id } ?: ""
+                store.update { current ->
+                    com.mihomo.gateway.model.SubscriptionSelection.activate(
+                        current,
+                        fallback.id,
+                        fallback.name,
+                        validFallbackId.takeUnless { id -> id == fallback.id } ?: ""
                     )
                 }
                 _message.value = "已删除当前订阅，并切换到「${fallback.name}」" +
                     if (usingConfiguredFallback) "（默认备用）" else ""
                 _refreshTick.value += 1
             }.onFailure {
-                store.update {
-                    it.copy(
-                        activeSubId = "",
-                        templateSubId = "",
-                        subName = "",
-                        fallbackSubId = validFallbackId
+                store.update { current ->
+                    com.mihomo.gateway.model.SubscriptionSelection.clear(
+                        current, fallbackId = validFallbackId
                     )
                 }
                 _message.value = "已删除当前订阅；切换「${fallback.name}」失败: ${it.message}"
@@ -577,7 +564,9 @@ class SubscriptionViewModel(
             )
             updateList { list -> list.map { if (it.id == draft.id) draft else it } }
             if (active) {
-                store.update { it.copy(subName = draft.name, subscriptionUrl = trimmed) }
+                store.update { current ->
+                    com.mihomo.gateway.model.SubscriptionSelection.legacyMeta(current, draft.name, trimmed)
+                }
             }
             _switchingId.value = draft.id
             profiles.fetchToCache(draft).onSuccess { meta ->

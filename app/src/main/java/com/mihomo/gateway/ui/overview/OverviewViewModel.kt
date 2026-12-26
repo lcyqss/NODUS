@@ -3,15 +3,14 @@ package com.mihomo.gateway.ui.overview
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihomo.gateway.data.api.MihomoApi
-import com.mihomo.gateway.data.policy.ProxyCatalog
 import com.mihomo.gateway.data.repo.GatewayController
+import com.mihomo.gateway.data.repo.ProxyRepository
 import com.mihomo.gateway.data.store.BranchSnapshotStore
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.AppSettings
 import com.mihomo.gateway.model.AppUpdateInfo
 import com.mihomo.gateway.model.GatewayState
-import com.mihomo.gateway.model.ProxyNames
 import com.mihomo.gateway.model.SubscriptionCodec
 import com.mihomo.gateway.model.Traffic
 import kotlinx.coroutines.flow.SharingStarted
@@ -49,7 +48,8 @@ class OverviewViewModel(
     private val gateway: GatewayController = AppContainer.gateway,
     private val api: MihomoApi = AppContainer.api,
     private val settings: SettingsStore = AppContainer.settings,
-    private val branchSnapshots: BranchSnapshotStore = AppContainer.branchSnapshots
+    private val branchSnapshots: BranchSnapshotStore = AppContainer.branchSnapshots,
+    private val proxies: ProxyRepository = AppContainer.proxies
 ) : ViewModel() {
 
     val state: StateFlow<GatewayState> = gateway.state
@@ -275,8 +275,7 @@ class OverviewViewModel(
     }
 
     private suspend fun updateConnectionsStats() {
-        api.connections().onSuccess { list ->
-            val annotated = AppContainer.connectionActivity.annotate(list)
+        AppContainer.connections.current().onSuccess { annotated ->
             _stats.value = OverviewStats(
                 connections = annotated.size,
                 activeConnections = annotated.count { !it.inactive },
@@ -300,11 +299,14 @@ class OverviewViewModel(
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            gateway.refresh()
-            api.configs().onSuccess { updateRuntimeMode(it.mode) }
-            loadCurrentNode()
-        }
+        viewModelScope.launch { refreshNow() }
+    }
+
+    /** 下拉刷新使用：等待刷新真正完成后再收起指示器。 */
+    suspend fun refreshNow() {
+        gateway.refresh()
+        api.configs().onSuccess { updateRuntimeMode(it.mode) }
+        loadCurrentNode()
     }
 
     /** 从设置页切回首页时刷新运行模式，避免展示旧的 rule/global/direct。 */
@@ -342,31 +344,9 @@ class OverviewViewModel(
     }
 
     private suspend fun loadCurrentNode() {
-        api.proxies().onSuccess { nodes ->
-                val byName = nodes.associateBy { it.name }
-                // 设备策略的 __dev_ 组是按设备的隐藏出口，不代表首页展示的主链路
-                val groups = nodes.filter {
-                    it.isGroup && !it.now.isNullOrBlank() && !it.name.startsWith("__dev_") &&
-                        !it.name.startsWith("__dom_")
-                }
-                val nested = groups.filter { it.name != "GLOBAL" }.flatMap { it.all }.toSet()
-                // 顶层策略组：不被其他组引用的组（GLOBAL 除外）；优先顶层手动选择组
-                val topLevel = groups.filter { it.name !in nested && it.name != "GLOBAL" }
-                val start = ProxyCatalog.primaryGroupName(groups)?.let { byName[it] }
-                    ?: topLevel.firstOrNull { !ProxyNames.isInfoNode(it.now.orEmpty()) }
-                    ?: topLevel.firstOrNull()
-                    ?: groups.firstOrNull { it.name == "自动选择" }
-                    ?: groups.firstOrNull { it.name != "GLOBAL" }
-                    ?: groups.firstOrNull()
-                // 顶层组可能委托给子组，顺着 now 链找到最终节点
-                var current = start?.now
-                val seen = mutableSetOf<String>()
-                while (current != null && seen.add(current)) {
-                    val next = byName[current]
-                    if (next?.isGroup == true) current = next.now else break
-                }
-                _currentGroup.value = start?.name
-                _currentNode.value = current?.takeUnless { ProxyNames.isInfoNode(it) }
-            }
+        val snapshot = proxies.snapshot().getOrNull() ?: return
+        val selection = snapshot.currentNode()
+        _currentGroup.value = selection.groupName
+        _currentNode.value = selection.nodeName?.let { snapshot.label(it) }
     }
 }

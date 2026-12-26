@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,12 +15,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mihomo.gateway.ui.components.AppCard
 import com.mihomo.gateway.ui.components.SubPageHeader
 
 @Composable
@@ -80,7 +81,7 @@ fun DiagnosticsScreen(
             OutlinedButton(onClick = { vm.refresh() }) { Text("刷新") }
         }
 
-        Card(Modifier.fillMaxWidth()) {
+        AppCard(contentPadding = PaddingValues(0.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("状态", style = MaterialTheme.typography.titleMedium)
                 Text("内核: ${state.version.ifBlank { "-" }}")
@@ -90,7 +91,7 @@ fun DiagnosticsScreen(
             }
         }
 
-        Card(Modifier.fillMaxWidth()) {
+        AppCard(contentPadding = PaddingValues(0.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("网络链路", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -111,15 +112,10 @@ fun DiagnosticsScreen(
                         if (state.dnsFallbackFailures >= 0) state.dnsFallbackFailures.toString() else "-"
                     }"
                 )
-                Text(
-                    "QUIC 被拒绝是预期行为：客户端会立即回落 TCP；DNS fallback 失败应接近 0。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 
-        Card(Modifier.fillMaxWidth()) {
+        AppCard(contentPadding = PaddingValues(0.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("网络与配置检查", style = MaterialTheme.typography.titleMedium)
                 if (state.environment.isBlank()) {
@@ -149,7 +145,7 @@ fun DiagnosticsScreen(
             }
         }
 
-        Card(Modifier.fillMaxWidth()) {
+        AppCard(contentPadding = PaddingValues(0.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("策略枝干快照", style = MaterialTheme.typography.titleMedium)
                 if (state.branches.isBlank()) {
@@ -164,7 +160,7 @@ fun DiagnosticsScreen(
             }
         }
 
-        Card(Modifier.fillMaxWidth()) {
+        AppCard(contentPadding = PaddingValues(0.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("客户端 IPv6（普通设备）", style = MaterialTheme.typography.titleMedium)
                 val ipv6 = clientIpv6
@@ -211,7 +207,7 @@ fun DiagnosticsScreen(
             }
         }
 
-        Card(Modifier.fillMaxWidth()) {
+        AppCard(contentPadding = PaddingValues(0.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("最近 root 命令", style = MaterialTheme.typography.titleMedium)
                 val recent = records.takeLast(8).reversed()
@@ -243,7 +239,7 @@ fun DiagnosticsScreen(
             }
         }
 
-        Card(Modifier.fillMaxWidth()) {
+        AppCard(contentPadding = PaddingValues(0.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("内核操作", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -257,7 +253,7 @@ fun DiagnosticsScreen(
             }
         }
 
-        Card(Modifier.fillMaxWidth()) {
+        AppCard(contentPadding = PaddingValues(0.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("DNS 查询", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(
@@ -267,10 +263,17 @@ fun DiagnosticsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { vm.queryDns(dnsInput, "A") }, enabled = !dnsBusy) { Text("A 记录") }
-                    OutlinedButton(onClick = { vm.queryDns(dnsInput, "AAAA") }, enabled = !dnsBusy) { Text("AAAA 记录") }
-                    OutlinedButton(onClick = { vm.queryDns(dnsInput, "CNAME") }, enabled = !dnsBusy) { Text("CNAME") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val compact = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    TextButton(onClick = { vm.queryDns(dnsInput, "A") }, enabled = !dnsBusy, contentPadding = compact) {
+                        Text("A")
+                    }
+                    TextButton(onClick = { vm.queryDns(dnsInput, "AAAA") }, enabled = !dnsBusy, contentPadding = compact) {
+                        Text("AAAA")
+                    }
+                    TextButton(onClick = { vm.queryDns(dnsInput, "CNAME") }, enabled = !dnsBusy, contentPadding = compact) {
+                        Text("CNAME")
+                    }
                 }
                 if (dnsAnswers.isEmpty()) {
                     Text("暂无结果", style = MaterialTheme.typography.bodySmall)
@@ -281,7 +284,7 @@ fun DiagnosticsScreen(
                 }
             }
         }
-        Card(Modifier.fillMaxWidth()) {
+        AppCard(contentPadding = PaddingValues(0.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("规则快照", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

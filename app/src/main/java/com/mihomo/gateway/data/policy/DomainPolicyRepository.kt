@@ -1,7 +1,7 @@
 package com.mihomo.gateway.data.policy
 
-import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.catalog.NodeCatalogRepository
+import com.mihomo.gateway.data.repo.ProxyRepository
 import com.mihomo.gateway.data.catalog.NodeInfo
 import com.mihomo.gateway.data.config.DomainContribution
 import com.mihomo.gateway.data.store.BranchIds
@@ -77,7 +77,7 @@ class DomainPolicyRepository(
     private val settings: SettingsStore,
     private val catalog: NodeCatalogRepository,
     private val tagRepository: NodeTagRepository,
-    private val api: MihomoApi,
+    private val proxies: ProxyRepository,
     private val selectorEvaluator: SelectorEvaluator,
     private val branchStore: BranchSnapshotStore
 ) : DomainPolicyApplier {
@@ -87,8 +87,15 @@ class DomainPolicyRepository(
             .sortedBy { it.order }
 
     suspend fun save(policy: DomainPolicy): Result<String> = withContext(Dispatchers.IO) {
+        val aliases = try {
+            catalog.snapshot().legacyAliases
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyMap()
+        }
         val cleaned = policy.copy(
-            existingTarget = normalizeTarget(policy.existingTarget),
+            existingTarget = normalizeTarget(policy.existingTarget).let { aliases[it] ?: it },
             patterns = policy.patterns
                 .map { it.copy(value = it.value.trim().trimStart('.')) }
                 .distinctBy { it.kind.wire to it.value.lowercase() }
@@ -183,7 +190,8 @@ class DomainPolicyRepository(
         if (policy.patterns.none { it.value.isNotBlank() }) return null
         return when (policy.mode) {
             DomainTargetMode.EXISTING -> {
-                val name = normalizeTarget(policy.existingTarget)
+                val raw = normalizeTarget(policy.existingTarget)
+                val name = pool.canonicalName(raw)
                 if (name.isBlank() || name.startsWith("__")) null
                 else ResolvedDomainTarget(policy, name)
             }
@@ -236,7 +244,7 @@ class DomainPolicyRepository(
     private fun NodeInfo.toBranchNode(definitions: Map<String, Map<String, Any?>>): BranchNode =
         BranchNode(
             key = key,
-            alias = name,
+            alias = frozenAlias,
             type = type,
             sourceName = sourceName,
             subscriptionId = subscriptionId,
@@ -278,11 +286,11 @@ class DomainPolicyRepository(
     }
 
     suspend fun existingTargets(): List<String> = withContext(Dispatchers.IO) {
-        val proxies = api.proxies().getOrNull().orEmpty()
+        val liveNodes = proxies.snapshot().getOrNull()?.nodes.orEmpty()
         buildList {
             add("DIRECT")
             add("REJECT")
-            proxies.filter { ProxyCatalog.isSelectableTarget(it.name) }.forEach { add(it.name) }
+            liveNodes.filter { ProxyCatalog.isSelectableTarget(it.name) }.forEach { add(it.name) }
         }.distinct()
     }
 

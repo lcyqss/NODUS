@@ -13,16 +13,12 @@ import com.mihomo.gateway.data.catalog.PoolProxyDefinition
 import com.mihomo.gateway.data.catalog.ProviderCacheCodec
 import com.mihomo.gateway.data.catalog.ProviderCacheEntry
 import com.mihomo.gateway.data.catalog.ProviderSource
-import com.mihomo.gateway.data.config.ConfigCompiler
-import com.mihomo.gateway.data.config.ConfigDocument
+import com.mihomo.gateway.data.config.ConfigPipeline
 import com.mihomo.gateway.data.config.ConfigTransaction
-import com.mihomo.gateway.data.config.ManagedSections
 import com.mihomo.gateway.data.store.BranchSnapshotStore
 import com.mihomo.gateway.data.store.RuleSnapshotStore
 import com.mihomo.gateway.data.policy.DevicePolicyApplier
 import com.mihomo.gateway.data.policy.DomainPolicyApplier
-import com.mihomo.gateway.data.policy.PolicyRuleCompiler
-import com.mihomo.gateway.data.policy.toPolicyRule
 import com.mihomo.gateway.data.store.SettingsStore
 import com.mihomo.gateway.model.ProviderMeta
 import com.mihomo.gateway.model.SubscriptionCodec
@@ -127,6 +123,16 @@ class ProfileRepositoryImpl(
     private val installMutex = Mutex()
 
     private val fetchLocks = Array(16) { Mutex() }
+
+    private val pipeline = ConfigPipeline(
+        rules = rules,
+        devicePolicies = devicePolicies,
+        domainPolicies = domainPolicies,
+        nodeCatalog = nodeCatalog,
+        branchSnapshots = branchSnapshots,
+        snapshot = snapshot,
+        domainSnapshot = domainSnapshot
+    )
 
     override suspend fun fetchToCache(profile: SubscriptionProfile): Result<ProfileFetch> =
         withContext(Dispatchers.IO) {
@@ -267,12 +273,9 @@ class ProfileRepositoryImpl(
         val target = SubscriptionFailover.select(snapshot, activeId) ?: return false
         return switchTo(target).fold(
             onSuccess = {
-                settings.update {
-                    it.copy(
-                        activeSubId = target.id,
-                        templateSubId = target.id,
-                        subName = target.name,
-                        fallbackSubId = activeId
+                settings.update { current ->
+                    com.mihomo.gateway.model.SubscriptionSelection.activate(
+                        current, target.id, target.name, activeId
                     )
                 }
                 Log.i(TAG, "auto failover: ${failed?.name.orEmpty()} -> ${target.name}")
@@ -672,12 +675,14 @@ class ProfileRepositoryImpl(
         settings.update { current ->
             val list = SubscriptionCodec.decode(current.subscriptions)
             val name = list.firstOrNull { it.id == id }?.name ?: current.subName
-            current.copy(activeSubId = id, templateSubId = id, subName = name)
+            com.mihomo.gateway.model.SubscriptionSelection.activate(current, id, name)
         }
     }
 
     private suspend fun restoreActive(id: String, name: String) {
-        settings.update { it.copy(activeSubId = id, templateSubId = id, subName = name) }
+        settings.update { current ->
+            com.mihomo.gateway.model.SubscriptionSelection.activate(current, id, name)
+        }
     }
 
     /** 原子替换：先备份，切换订阅配置并保留用户选择的地址族和运行模式；不可用则回滚。 */
@@ -724,53 +729,12 @@ class ProfileRepositoryImpl(
         // 此时 config.yaml 是全新的订阅原文，不含旧受管块，因此不传旧快照做剥离，
         // 避免订阅里恰好与旧自定义规则相同的规则被误删。
         val baseText = shell.run("cat $base/config.yaml 2>/dev/null", 20_000).stdout
-        val ruleLines = PolicyRuleCompiler.lines(rules.rules.value.map { it.toPolicyRule() })
-        var compiledDomainRules: List<String> = emptyList()
-        var injectedNames: Set<String> = emptySet()
         val compiled = try {
-            if (baseText.isNotBlank()) {
-                val baseWithRules = ConfigDocument.withCustomRules(
-                    baseText,
-                    emptyList(),
-                    ruleLines,
-                    emptyList()
-                )
-                val device = devicePolicies.renderContribution(baseWithRules)
-                val domain = domainPolicies.renderContribution()
-                if (device.isSuccess && domain.isSuccess) {
-                    val domainContribution = domain.getOrThrow()
-                    compiledDomainRules = domainContribution.rules
-                    val sections = ManagedSections(
-                        customRuleLines = ruleLines,
-                        deviceGroups = device.getOrThrow().groups,
-                        deviceSubRules = device.getOrThrow().subRules,
-                        deviceListeners = device.getOrThrow().listeners,
-                        domainGroups = domainContribution.groups,
-                        domainRules = domainContribution.rules
-                    )
-                    val originalNames = ConfigDocument.proxyNames(baseText)
-                    val pool = nodeCatalog.snapshot()
-                    val extraProxies = (pool.definitions.values.toList() + branchSnapshots.proxyDefinitions())
-                        .filter { proxy ->
-                            val name = proxy["name"]?.toString().orEmpty()
-                            name.isNotBlank() && name !in originalNames
-                        }
-                        .distinctBy { it["name"]?.toString() }
-                    val poolAliases = pool.nodes
-                        .filter { it.subscriptionId != pool.templateSubscriptionId }
-                        .map { it.name }
-                        .filter { NodePool.isManagedAlias(it) }
-                    injectedNames = extraProxies.mapNotNull { it["name"]?.toString() }.toSet()
-                    ConfigCompiler.compile(
-                        baseText,
-                        sections,
-                        extraProxies = extraProxies,
-                        poolAliasNames = poolAliases
-                    ) to device.getOrThrow()
-                } else {
-                    null
-                }
-            } else null
+            if (baseText.isBlank()) {
+                null
+            } else {
+                pipeline.compile(baseText = baseText).getOrThrow()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -790,7 +754,7 @@ class ProfileRepositoryImpl(
             if (original.trimEnd() != baseText.trimEnd()) {
                 throw IllegalStateException("配置已被其他操作修改，请重试")
             }
-            compiled.first to Unit
+            compiled.text to Unit
         }
         if (applied.isFailure) {
             rollback(backup, modeArg, running)
@@ -807,20 +771,19 @@ class ProfileRepositoryImpl(
         }
 
         // 新配置已生效：先写规则文件/防火墙副作用，失败则回滚整次订阅切换
-        devicePolicies.writeSideEffects(compiled.second).onFailure { error ->
+        devicePolicies.writeSideEffects(compiled.device).onFailure { error ->
             rollback(backup, modeArg, running, restoreSideEffects = true)
             return@withLock abort("策略规则应用失败，已回滚: ${error.message}")
         }
         // 副作用成功后同步快照/已应用状态
-        val ruleSnapshot = snapshot.write(ruleLines)
-        val domainRuleSnapshot = domainSnapshot.write(compiledDomainRules)
+        val snapshotsWritten = pipeline.writeSnapshots(compiled)
         runCatching { devicePolicies.markApplied() }
         rules.markApplied()
-        Log.i(TAG, "config compiled with ${ruleLines.size} rules")
-        if (ruleSnapshot.isFailure || domainRuleSnapshot.isFailure) {
+        Log.i(TAG, "config compiled with ${compiled.ruleLines.size} rules")
+        if (snapshotsWritten.isFailure) {
             return@withLock Result.failure(IllegalStateException("保存规则快照失败"))
         }
-        branchSnapshots.recordInjectedProxyNames(injectedNames)
+        pipeline.recordInjected(compiled)
         Result.success(Unit)
     }
 
@@ -867,18 +830,8 @@ class ProfileRepositoryImpl(
     }
 
     /** 读取 gateway.conf 中生效的地址族，切换订阅时保持用户选择，不再强制 auto。 */
-    private suspend fun currentIpModeArg(): String {
-        val text = shell.run("cat $base/gateway.conf 2>/dev/null").stdout
-        val value = text.lineSequence()
-            .firstOrNull { it.startsWith("IP_MODE=") }
-            ?.substringAfter('=')
-            ?.trim()
-            ?.lowercase()
-        return when (value) {
-            "v6", "v4", "dual", "v6-only", "v4-only" -> value
-            else -> "auto"
-        }
-    }
+    private suspend fun currentIpModeArg(): String =
+        GatewayConfCodec.ipModeArg(shell.run("cat $base/gateway.conf 2>/dev/null").stdout)
 
     private suspend fun coreRunning(): Boolean =
         shell.run("pidof mihomo >/dev/null 2>&1 && echo yes || echo no").stdout.trim() == "yes"

@@ -1,6 +1,5 @@
 package com.mihomo.gateway.ui.rules
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,8 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -41,7 +38,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.model.CustomRule
 import com.mihomo.gateway.model.RuleKind
-import com.mihomo.gateway.ui.components.SearchBar
 import com.mihomo.gateway.ui.components.TargetPickerDialog
 @Composable
 internal fun AddSheet(
@@ -188,7 +184,7 @@ internal fun RuleTransferDialog(
                         }
                     }
                     Text(
-                        "追加导入会跳过重复项；覆盖导入会替换当前全部自定义规则。导入后仍需点击「应用」。",
+                        "追加跳过重复；覆盖替换全部；导入后需点击「应用」。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -206,7 +202,8 @@ internal fun AddRuleDialog(
     targets: List<String>,
     initial: CustomRule?,
     onDismiss: () -> Unit,
-    onSave: (RuleKind, String, String, Boolean) -> Result<Unit>
+    onSave: (RuleKind, String, String, Boolean) -> Result<Unit>,
+    targetLabels: Map<String, String> = emptyMap()
 ) {
     var kind by remember { mutableStateOf(initial?.kind ?: RuleKind.DOMAIN) }
     var value by remember { mutableStateOf(initial?.value.orEmpty()) }
@@ -285,7 +282,7 @@ internal fun AddRuleDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "目标：$target",
+                            "目标：${targetLabels[target]?.takeIf { it.isNotBlank() } ?: target}",
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -351,7 +348,8 @@ internal fun AddRuleDialog(
                 target = it
                 showTargetPicker = false
             },
-            onDismiss = { showTargetPicker = false }
+            onDismiss = { showTargetPicker = false },
+            labels = targetLabels
         )
     }
 }

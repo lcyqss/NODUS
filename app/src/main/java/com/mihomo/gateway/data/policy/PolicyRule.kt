@@ -61,6 +61,13 @@ data class PolicyRule(
         append(match.wire).append(',').append(match.value).append(',').append(target.wire)
         if (match.noResolve) append(",no-resolve")
     }
+
+    /** 将旧版模板节点别名目标映射回当前规范节点名，保证已保存自定义规则继续命中。 */
+    fun withCanonicalTarget(aliases: Map<String, String>): PolicyRule {
+        val named = target as? PolicyTarget.Named ?: return this
+        val mapped = aliases[named.name] ?: return this
+        return copy(target = PolicyTarget.Named(mapped))
+    }
 }
 
 object PolicyRuleCompiler {

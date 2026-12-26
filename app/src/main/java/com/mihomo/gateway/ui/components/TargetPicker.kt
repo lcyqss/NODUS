@@ -36,16 +36,19 @@ fun TargetPickerDialog(
     current: String,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
-    title: String = "选择目标"
+    title: String = "选择目标",
+    labels: Map<String, String> = emptyMap()
 ) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(targets, query, current) {
+    val labelOf: (String) -> String = { raw -> labels[raw]?.takeIf { it.isNotBlank() } ?: raw }
+    val filtered = remember(targets, query, current, labels) {
         val others = targets.filter { it != current }
         if (query.isBlank()) {
             listOf(current) + others
         } else {
-            listOf(current).filter { it.contains(query, true) } +
-                others.filter { it.contains(query, true) }
+            fun matches(item: String) =
+                item.contains(query, true) || labelOf(item).contains(query, true)
+            listOf(current).filter(::matches) + others.filter(::matches)
         }
     }
 
@@ -80,7 +83,7 @@ fun TargetPickerDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                item,
+                                labelOf(item),
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

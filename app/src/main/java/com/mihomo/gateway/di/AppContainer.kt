@@ -24,6 +24,10 @@ import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.data.tags.ConditionTemplateRepository
 import com.mihomo.gateway.data.tags.ConditionTemplateRepositoryImpl
 import com.mihomo.gateway.data.tags.NodeTagRepositoryImpl
+import com.mihomo.gateway.data.repo.ConnectionRepository
+import com.mihomo.gateway.data.repo.ConnectionRepositoryImpl
+import com.mihomo.gateway.data.repo.ProxyRepository
+import com.mihomo.gateway.data.repo.ProxyRepositoryImpl
 import com.mihomo.gateway.data.repo.CoreUpdateRepository
 import com.mihomo.gateway.data.repo.CoreUpdateRepositoryImpl
 import com.mihomo.gateway.data.repo.GeoDataRepository
@@ -55,13 +59,17 @@ object AppContainer {
     const val BASE = AppConfig.BASE_DIR
 
     /** 连接活跃度跟踪：首页和连接页共用，保证「活跃 / 空闲」口径一致。 */
-    val connectionActivity = ConnectionActivityTracker()
+    private val connectionActivity = ConnectionActivityTracker()
 
     lateinit var shell: ShellExecutor
         private set
     lateinit var navigator: AppNavigator
         private set
     lateinit var api: MihomoApi
+        private set
+    lateinit var connections: ConnectionRepository
+        private set
+    lateinit var proxies: ProxyRepository
         private set
     lateinit var configTransaction: ConfigTransaction
         private set
@@ -131,10 +139,10 @@ object AppContainer {
         navigator = AppNavigator()
         shell = ShellExecutorImpl()
         api = MihomoApiImpl(secret = SECRET)
+        connections = ConnectionRepositoryImpl(api, connectionActivity)
         configTransaction = ConfigTransaction(app, shell, api, BASE)
         ruleSnapshot = RuleSnapshotStore(app)
         domainSnapshot = RuleSnapshotStore(app, "applied_domain_rules.txt")
-        selectorEvaluator = SelectorEvaluator(api)
         gateway = GatewayControllerImpl(shell, api, configTransaction, base = BASE)
         settings = SettingsStoreImpl(app)
         deviceHistory = DeviceHistoryStore(app)
@@ -151,6 +159,8 @@ object AppContainer {
             snapshot = ruleSnapshot
         )
         nodeCatalog = NodeCatalogRepositoryImpl(app, settings, api)
+        proxies = ProxyRepositoryImpl(api, nodeCatalog)
+        selectorEvaluator = SelectorEvaluator(proxies)
         nodeTags = NodeTagRepositoryImpl(settings)
         conditionTemplates = ConditionTemplateRepositoryImpl(settings)
         policyBackup = PolicyBackupService(settings)
@@ -171,7 +181,7 @@ object AppContainer {
             settings = settings,
             catalog = nodeCatalog,
             tagRepository = nodeTags,
-            api = api,
+            proxies = proxies,
             selectorEvaluator = selectorEvaluator,
             branchStore = branchSnapshots
         )

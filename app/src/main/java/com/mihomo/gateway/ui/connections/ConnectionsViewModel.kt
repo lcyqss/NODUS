@@ -4,11 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mihomo.gateway.core.NeighborInfo
 import com.mihomo.gateway.core.NeighborResolver
-import com.mihomo.gateway.data.api.MihomoApi
 import com.mihomo.gateway.data.config.ConfigCommit
 import com.mihomo.gateway.data.config.ConfigCoordinator
 import com.mihomo.gateway.data.policy.DevicePolicyRepository
 import com.mihomo.gateway.data.policy.PolicySourceResolver
+import com.mihomo.gateway.data.repo.ConnectionRepository
+import com.mihomo.gateway.data.repo.ProxyRepository
 import com.mihomo.gateway.data.repo.RuleRepository
 import com.mihomo.gateway.data.store.DeviceHistoryStore
 import com.mihomo.gateway.data.store.PersistedDevice
@@ -19,7 +20,6 @@ import com.mihomo.gateway.model.DevicePolicy
 import com.mihomo.gateway.model.DevicePolicyCodec
 import com.mihomo.gateway.model.DeviceRoutingMode
 import com.mihomo.gateway.model.DomainPolicyCodec
-import com.mihomo.gateway.model.ProxyNames
 import com.mihomo.gateway.model.RuleKind
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,13 +53,14 @@ data class ConnectionsUiState(
 enum class QuickRuleAction { DIRECT, PROXY, REJECT }
 
 class ConnectionsViewModel(
-    private val api: MihomoApi = AppContainer.api,
     private val neighbors: NeighborResolver = AppContainer.neighbors,
     private val settings: SettingsStore = AppContainer.settings,
     private val historyStore: DeviceHistoryStore = AppContainer.deviceHistory,
     private val rules: RuleRepository = AppContainer.rules,
     private val configCoordinator: ConfigCoordinator = AppContainer.configCoordinator,
-    private val devicePolicies: DevicePolicyRepository = AppContainer.devicePolicies
+    private val devicePolicies: DevicePolicyRepository = AppContainer.devicePolicies,
+    private val connections: ConnectionRepository = AppContainer.connections,
+    private val proxies: ProxyRepository = AppContainer.proxies
 ) : ViewModel() {
 
     private var lastAutoCleanAt = 0L
@@ -76,6 +77,9 @@ class ConnectionsViewModel(
     private val _deviceHistory = MutableStateFlow<Map<String, DeviceSeen>>(emptyMap())
     val deviceHistory: StateFlow<Map<String, DeviceSeen>> = _deviceHistory.asStateFlow()
 
+    private val _nodeNames = MutableStateFlow<Map<String, String>>(emptyMap())
+    val nodeNames: StateFlow<Map<String, String>> = _nodeNames.asStateFlow()
+
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
@@ -89,6 +93,7 @@ class ConnectionsViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     init {
+        viewModelScope.launch { refreshNodeNames() }
         _aliases.value = runCatching { historyStore.loadAliases() }.getOrDefault(emptyMap())
         _deviceHistory.value = runCatching {
             historyStore.loadDevices()
@@ -293,19 +298,14 @@ class ConnectionsViewModel(
     }
 
     private suspend fun resolveDefaultProxyGroup(): String? {
-        val proxies = api.proxies().getOrNull() ?: return null
-        val groups = proxies.filter {
-            it.isGroup && !it.now.isNullOrBlank() &&
-                !it.name.startsWith("__dev_") && !it.name.startsWith("__dom_") &&
-                it.name != "GLOBAL"
-        }
-        val nested = groups.flatMap { it.all }.toSet()
-        val topLevel = groups.filter { it.name !in nested }
-        val start = topLevel.firstOrNull { !ProxyNames.isInfoNode(it.now.orEmpty()) }
-            ?: topLevel.firstOrNull()
-            ?: groups.firstOrNull { it.name == "自动选择" }
-            ?: groups.firstOrNull()
-        return start?.name?.takeUnless { it.equals("DIRECT", true) || it.equals("REJECT", true) }
+        val snapshot = proxies.snapshot().getOrNull() ?: return null
+        val name = snapshot.currentNode().groupName ?: return null
+        return name.takeUnless { it.equals("DIRECT", true) || it.equals("REJECT", true) }
+    }
+
+    private suspend fun refreshNodeNames() {
+        val snapshot = proxies.snapshot().getOrNull() ?: return
+        if (snapshot.displayNames != _nodeNames.value) _nodeNames.value = snapshot.displayNames
     }
 
     /** 自动清理配置：开关 + 触发阈值（连接数）。 */
@@ -332,7 +332,7 @@ class ConnectionsViewModel(
             var tick = 0
             var backoff = 2_000L
             while (isActive) {
-                val result = api.connections()
+                val result = connections.current()
                 var ok = false
                 result.onSuccess { list ->
                     ok = true
@@ -342,9 +342,7 @@ class ConnectionsViewModel(
                             relabelHistory()
                         }
                     }
-                    val annotated = annotatePolicySource(
-                        AppContainer.connectionActivity.annotate(list)
-                    )
+                    val annotated = annotatePolicySource(list)
                     _state.value = ConnectionsUiState(connections = annotated, loaded = true)
                     updateHistory(annotated)
                     runCatching { maybeAutoClean(annotated) }
@@ -359,6 +357,7 @@ class ConnectionsViewModel(
                         relabelHistory()
                         if (map != before) runCatching { refreshPolicySources() }
                     }
+                    runCatching { refreshNodeNames() }
                 }
                 tick++
                 backoff = if (ok) 2_000L else (backoff * 2).coerceAtMost(30_000L)
@@ -373,16 +372,16 @@ class ConnectionsViewModel(
     }
 
     fun close(id: String) {
-        viewModelScope.launch { api.closeConnection(id) }
+        viewModelScope.launch { connections.close(id) }
     }
 
     fun closeAll() {
-        viewModelScope.launch { api.closeAllConnections() }
+        viewModelScope.launch { connections.closeAll() }
     }
 
     /** 当前可清理的空闲连接（供确认弹窗展示数量）；按设备过滤时只统计该设备。 */
     fun cleanCandidates(sourceIP: String? = null): List<ConnectionInfo> =
-        AppContainer.connectionActivity.cleanCandidates(_state.value.connections)
+        connections.cleanCandidates(_state.value.connections)
             .filter { sourceIP == null || it.sourceIP == sourceIP }
 
     /** 手动清理：关闭空闲超过 10 分钟且零流量的连接。 */
@@ -390,12 +389,10 @@ class ConnectionsViewModel(
         viewModelScope.launch {
             val candidates = cleanCandidates(sourceIP)
             if (candidates.isEmpty()) return@launch
-            candidates.forEach { api.closeConnection(it.id) }
-            api.connections().onSuccess { list ->
+            candidates.forEach { connections.close(it.id) }
+            connections.current().onSuccess { list ->
                 _state.value = ConnectionsUiState(
-                    connections = annotatePolicySource(
-                        AppContainer.connectionActivity.annotate(list)
-                    ),
+                    connections = annotatePolicySource(list),
                     loaded = true
                 )
             }
@@ -408,10 +405,10 @@ class ConnectionsViewModel(
         if (!cfg.autoCleanIdle || list.size <= cfg.autoCleanThreshold) return
         val now = System.currentTimeMillis()
         if (now - lastAutoCleanAt < 60_000L) return
-        val candidates = AppContainer.connectionActivity.autoCleanCandidates(list)
+        val candidates = connections.autoCleanCandidates(list)
         if (candidates.isEmpty()) return
         lastAutoCleanAt = now
-        candidates.forEach { api.closeConnection(it.id) }
+        candidates.forEach { connections.close(it.id) }
     }
 
     private fun deviceKey(mac: String, ip: String): String =

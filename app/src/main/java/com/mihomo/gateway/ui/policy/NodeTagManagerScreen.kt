@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.data.tags.RegionPresets
 import com.mihomo.gateway.data.tags.TagExprParser
 import com.mihomo.gateway.model.NodeTag
+import com.mihomo.gateway.ui.components.AppCard
 import com.mihomo.gateway.ui.components.SubPageHeader
 import com.mihomo.gateway.ui.icons.GwIcon
 import java.util.UUID
@@ -77,7 +79,6 @@ fun NodeTagManagerScreen(
     ) {
         SubPageHeader(
             title = "节点标签",
-            subtitle = "包含关键词为 OR，排除关键词为 NOT",
             onBack = onBack
         ) {
             if (busy) {
@@ -146,19 +147,15 @@ fun NodeTagManagerScreen(
         if (customExpanded) {
         Spacer(Modifier.height(8.dp))
         if (custom.isEmpty()) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(14.dp)
-            ) {
-                Text("还没有自定义标签", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Text(
-                    "例如：香港 = 包含 HK/香港/hongkong，排除「剩余流量」",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            AppCard {
+                Column {
+                    Text("还没有自定义标签", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "例如：香港 = 包含 HK/香港/hongkong，排除「剩余流量」",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         } else {
             custom.forEachIndexed { index, tag ->
@@ -223,19 +220,16 @@ fun NodeTagManagerScreen(
     }
 
     confirmDelete?.let { tag ->
-        AlertDialog(
-            onDismissRequest = { confirmDelete = null },
-            title = { Text("删除标签？") },
-            text = { Text("删除「${tag.name}」后，引用它的设备策略会提示标签已删除。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = null
-                    vm.deleteTag(tag.id)
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+        com.mihomo.gateway.ui.components.ConfirmDialog(
+            title = "删除标签？",
+            message = "删除「${tag.name}」后，引用它的设备策略会提示标签已删除。",
+            confirmLabel = "删除",
+            destructive = true,
+            onConfirm = {
+                confirmDelete = null
+                vm.deleteTag(tag.id)
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = null }) { Text("取消") }
-            }
+            onDismiss = { confirmDelete = null }
         )
     }
 }
@@ -294,12 +288,14 @@ private fun TagRow(
     onClick: (() -> Unit)?,
     onDelete: (() -> Unit)?
 ) {
+    AppCard(
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+        contentPadding = PaddingValues(0.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp)
+    ) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -330,6 +326,7 @@ private fun TagRow(
                 Text("删除", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
         }
+    }
     }
 }
 

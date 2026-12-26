@@ -311,31 +311,8 @@ class GatewayControllerImpl(
 
     override suspend fun readConf(): GatewayConf = readConfOrNull() ?: GatewayConf()
 
-    override suspend fun readConfOrNull(): GatewayConf? {
-        val text = shell.run("cat $base/gateway.conf 2>/dev/null").stdout
-        if (text.isBlank()) return null
-        val map = text.lineSequence()
-            .mapNotNull { line ->
-                val idx = line.indexOf('=')
-                if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
-            }
-            .toMap()
-        val mode = when (map["IP_MODE"]?.lowercase()) {
-            "v6" -> IpMode.V6
-            "v4" -> IpMode.V4
-            "dual" -> IpMode.DUAL
-            "v6-only", "ipv6" -> IpMode.V6_ONLY
-            "v4-only", "ipv4" -> IpMode.V4_ONLY
-            else -> IpMode.AUTO
-        }
-        val block = map["BLOCK_IPV6"]?.trim() != "0"
-        val ipv6Gateway = map["IPV6_GATEWAY"]?.trim() == "1"
-        val directPrivate = map["DIRECT_PRIVATE"]?.trim() == "1"
-        val udpProxy = map["UDP_PROXY"]?.trim() == "1"
-        val udpProxyAll = map["UDP_PROXY_ALL"]?.trim() == "1"
-        val iface = map["IFACE"]?.trim().orEmpty()
-        return GatewayConf(mode, block, ipv6Gateway, directPrivate, udpProxy, udpProxyAll, iface)
-    }
+    override suspend fun readConfOrNull(): GatewayConf? =
+        GatewayConfCodec.parse(shell.run("cat $base/gateway.conf 2>/dev/null").stdout)
 
     override suspend fun setGatewayInterface(iface: String): Result<Unit> = mutex.withLock {
         val clean = iface.trim().filter { it.isLetterOrDigit() }

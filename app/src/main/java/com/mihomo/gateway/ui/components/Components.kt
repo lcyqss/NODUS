@@ -1,6 +1,5 @@
 package com.mihomo.gateway.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,8 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -27,6 +24,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -44,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mihomo.gateway.ui.icons.GwIcon
+import com.mihomo.gateway.ui.theme.AppRadius
 import com.mihomo.gateway.ui.theme.successColor
 
 /** 页面顶部标题区，统一各页视觉。 */
@@ -87,30 +87,8 @@ fun SectionCard(
     trailing: @Composable () -> Unit = {},
     content: @Composable () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (title != null) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    trailing()
-                }
-            }
-            content()
-        }
+    AppCard(title = title, trailing = trailing, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        content()
     }
 }
 
@@ -359,7 +337,7 @@ fun SegmentedControl(
         modifier
             .background(
                 MaterialTheme.colorScheme.surfaceVariant,
-                RoundedCornerShape(14.dp)
+                RoundedCornerShape(AppRadius.control)
             )
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -400,13 +378,16 @@ fun SearchBar(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
-    trailing: (@Composable () -> Unit)? = null
+    trailing: (@Composable () -> Unit)? = null,
+    focusRequester: FocusRequester? = null,
+    onCancel: (() -> Unit)? = null,
+    cancelLabel: String = "取消"
 ) {
     Row(
         modifier
             .fillMaxWidth()
             .height(44.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(AppRadius.control))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -425,7 +406,12 @@ fun SearchBar(
                 color = MaterialTheme.colorScheme.onSurface
             ),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (focusRequester != null) Modifier.focusRequester(focusRequester)
+                    else Modifier
+                ),
             decorationBox = { innerTextField ->
                 Box {
                     if (value.isEmpty()) {
@@ -456,5 +442,16 @@ fun SearchBar(
             }
         }
         trailing?.invoke()
+        if (onCancel != null) {
+            Spacer(Modifier.size(2.dp))
+            Text(
+                cancelLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clickable(onClick = onCancel)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
     }
 }

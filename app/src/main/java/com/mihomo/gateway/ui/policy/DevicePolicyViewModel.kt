@@ -10,12 +10,14 @@ import com.mihomo.gateway.data.policy.DevicePolicyRepository
 import com.mihomo.gateway.data.policy.PolicyBackupService
 import com.mihomo.gateway.data.policy.PolicyRuntime
 import com.mihomo.gateway.data.policy.ProxyCatalog
+import com.mihomo.gateway.data.repo.ProxyRepository
 import com.mihomo.gateway.data.store.BranchIds
 import com.mihomo.gateway.data.tags.ConditionTemplateRepository
 import com.mihomo.gateway.data.tags.NodeTagRepository
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.ConditionTemplate
 import com.mihomo.gateway.model.DevicePolicy
+import com.mihomo.gateway.model.DeviceRoutingMode
 import com.mihomo.gateway.model.NodeTag
 import com.mihomo.gateway.model.TagExpr
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,7 +34,8 @@ class DevicePolicyViewModel(
     private val tagRepo: NodeTagRepository = AppContainer.nodeTags,
     private val templateRepo: ConditionTemplateRepository = AppContainer.conditionTemplates,
     private val backupService: PolicyBackupService = AppContainer.policyBackup,
-    private val configCoordinator: ConfigCoordinator = AppContainer.configCoordinator
+    private val configCoordinator: ConfigCoordinator = AppContainer.configCoordinator,
+    private val proxies: ProxyRepository = AppContainer.proxies
 ) : ViewModel() {
 
     val policies: StateFlow<List<DevicePolicy>> = repo.policies
@@ -40,6 +43,9 @@ class DevicePolicyViewModel(
 
     private val _runtime = MutableStateFlow<List<PolicyRuntime>>(emptyList())
     val runtime: StateFlow<List<PolicyRuntime>> = _runtime.asStateFlow()
+
+    private val _activeNodes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val activeNodes: StateFlow<Map<String, String>> = _activeNodes.asStateFlow()
 
     private val _devices = MutableStateFlow<List<DeviceTarget>>(emptyList())
     val devices: StateFlow<List<DeviceTarget>> = _devices.asStateFlow()
@@ -104,10 +110,34 @@ class DevicePolicyViewModel(
             val nodes = runCatching { repo.nodes() }.getOrDefault(emptyList())
             _nodes.value = nodes
             _tags.value = runCatching { repo.tags() }.getOrDefault(emptyList())
-            _devices.value = runCatching { repo.devices() }.getOrDefault(emptyList())
-            _runtime.value = runCatching { repo.runtime() }.getOrDefault(emptyList())
+            refreshRuntimeState()
             _busy.value = false
         }
+    }
+
+    private suspend fun refreshRuntimeState() {
+        val runtime = runCatching { repo.runtime() }.getOrDefault(emptyList())
+        _runtime.value = runtime
+        _devices.value = runCatching { repo.devices() }.getOrDefault(emptyList())
+        _activeNodes.value = loadActiveNodes(runtime)
+    }
+
+    /** 解析各设备策略当前实际生效的出口节点（直连策略直接显示“直连”）。 */
+    private suspend fun loadActiveNodes(runtime: List<PolicyRuntime>): Map<String, String> {
+        if (runtime.isEmpty()) return emptyMap()
+        val snapshot = proxies.snapshot().getOrNull()
+        return runtime.mapNotNull { rt ->
+            val policy = rt.policy
+            if (!policy.enabled) return@mapNotNull null
+            if (policy.mode == DeviceRoutingMode.DIRECT) {
+                policy.id to "直连"
+            } else {
+                val group = rt.targetGroup ?: return@mapNotNull null
+                val resolved = snapshot ?: return@mapNotNull null
+                val raw = resolved.resolveNodeFromGroup(group) ?: return@mapNotNull null
+                policy.id to resolved.label(raw)
+            }
+        }.toMap()
     }
 
     fun save(policy: DevicePolicy) {
@@ -121,8 +151,7 @@ class DevicePolicyViewModel(
                     { commit -> succeeded(commit, "已应用 " + policy.label.ifBlank { policy.mac }) },
                     { "应用失败: ${it.message}" }
                 )
-                _runtime.value = repo.runtime()
-                _devices.value = repo.devices()
+                refreshRuntimeState()
             }
             _busy.value = false
         }
@@ -139,7 +168,7 @@ class DevicePolicyViewModel(
                     { commit -> succeeded(commit, "已删除设备策略") },
                     { "应用失败: ${it.message}" }
                 )
-                _runtime.value = repo.runtime()
+                refreshRuntimeState()
             }
             _busy.value = false
         }
@@ -163,10 +192,7 @@ class DevicePolicyViewModel(
                 { commit -> succeeded(commit, "设备策略已生效") },
                 { "应用失败: ${it.message}" }
             )
-            if (applied.isSuccess) {
-                _runtime.value = repo.runtime()
-                _devices.value = repo.devices()
-            }
+            if (applied.isSuccess) refreshRuntimeState()
             _busy.value = false
         }
     }
@@ -195,8 +221,7 @@ class DevicePolicyViewModel(
                     false -> " · 当前无可用节点"
                     null -> ""
                 }
-                _runtime.value = repo.runtime()
-                _devices.value = repo.devices()
+                refreshRuntimeState()
             }
             _busy.value = false
         }

@@ -55,4 +55,24 @@ class PolicyRuleTest {
         )
         assertEquals(listOf("DOMAIN,b.com,DIRECT"), PolicyRuleCompiler.lines(rules, PolicyScope.NORMAL))
     }
+
+    @Test
+    fun `legacy template alias targets are canonicalized before compile`() {
+        val legacy = "__nodus_pool_sub_aaa_a1b2c3d4_HK-01"
+        val aliases = mapOf(legacy to "HK-01")
+        val rule = CustomRule("1", RuleKind.DOMAIN, "example.com", legacy).toPolicyRule()
+        assertEquals("DOMAIN,example.com,HK-01", rule.withCanonicalTarget(aliases).toRuleLine())
+        assertEquals(
+            "DOMAIN,example.com,DIRECT",
+            CustomRule("2", RuleKind.DOMAIN, "example.com", "DIRECT").toPolicyRule()
+                .withCanonicalTarget(aliases)
+                .toRuleLine()
+        )
+        assertEquals(
+            "DOMAIN,example.com,OTHER",
+            CustomRule("3", RuleKind.DOMAIN, "example.com", "OTHER").toPolicyRule()
+                .withCanonicalTarget(aliases)
+                .toRuleLine()
+        )
+    }
 }

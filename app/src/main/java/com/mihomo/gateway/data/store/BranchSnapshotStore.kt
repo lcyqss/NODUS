@@ -2,6 +2,7 @@ package com.mihomo.gateway.data.store
 
 import android.content.Context
 import com.mihomo.gateway.data.catalog.NodeInfo
+import com.mihomo.gateway.data.catalog.NodePool
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,11 +24,50 @@ data class BranchNode(
         subscriptionId = subscriptionId,
         sourceName = sourceName,
         subscriptionName = subscriptionName,
-        displayName = displayName
+        displayName = displayName,
+        frozenAlias = alias
     )
 }
 
 /** 策略分支的已应用节点快照与刷新状态。 */
+internal data class BranchAliasMigration(
+    val snapshots: List<BranchSnapshot>,
+    val migrated: Int
+)
+
+/**
+ * 将旧模板别名且定义未变化的枝干节点迁移到当前规范节点名；
+ * 定义已经变化的旧节点保留原别名与冻结定义，保证旧策略继续可用。
+ */
+internal fun migrateBranchSnapshotAliases(
+    snapshots: List<BranchSnapshot>,
+    aliases: Map<String, String>,
+    currentDefinitions: Map<String, Map<String, Any?>>,
+    storedDefinitions: Map<String, Map<String, Any?>>
+): BranchAliasMigration {
+    if (aliases.isEmpty()) return BranchAliasMigration(snapshots, 0)
+    var migrated = 0
+    fun migrateNode(node: BranchNode): BranchNode {
+        val canonical = aliases[node.alias] ?: return node
+        val stored = storedDefinitions[node.alias] ?: return node
+        val current = currentDefinitions[canonical] ?: return node
+        val storedType = stored["type"]?.toString().orEmpty().ifBlank { node.type }
+        val currentType = current["type"]?.toString().orEmpty().ifBlank { node.type }
+        val same = NodePool.definitionFingerprint(storedType, stored) ==
+            NodePool.definitionFingerprint(currentType, current)
+        if (!same) return node
+        migrated++
+        return node.copy(alias = canonical)
+    }
+    val next = snapshots.map { snapshot ->
+        snapshot.copy(
+            primary = snapshot.primary.map(::migrateNode),
+            fallback = snapshot.fallback.map(::migrateNode)
+        )
+    }
+    return BranchAliasMigration(next, migrated)
+}
+
 data class BranchSnapshot(
     val branchId: String,
     val signature: String,
@@ -312,6 +352,24 @@ class BranchSnapshotStore(context: Context) {
         return loadDefinitionsLocked().map { (alias, definition) ->
             LinkedHashMap<String, Any?>(definition).also { it["name"] = alias }
         }
+    }
+
+    /** 将定义未变化的旧模板别名枝干节点迁移到规范名，避免继续注入重复节点定义。 */
+    @Synchronized
+    fun migrateTemplateAliases(
+        aliases: Map<String, String>,
+        currentDefinitions: Map<String, Map<String, Any?>>
+    ): Int {
+        if (aliases.isEmpty()) return 0
+        val list = loadLocked()
+        val migration = migrateBranchSnapshotAliases(
+            snapshots = list,
+            aliases = aliases,
+            currentDefinitions = currentDefinitions,
+            storedDefinitions = loadDefinitionsLocked()
+        )
+        if (migration.migrated > 0) writeLocked(migration.snapshots)
+        return migration.migrated
     }
 
     /** 上次编译时真正注入进配置的分支节点代理名（用于下一次编译清理过期注入）。 */

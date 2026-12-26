@@ -1,5 +1,6 @@
 package com.mihomo.gateway.ui.connections
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,24 +56,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mihomo.gateway.data.catalog.NodeDisplayNames
 import com.mihomo.gateway.di.AppContainer
 import com.mihomo.gateway.model.ConnectionInfo
+import com.mihomo.gateway.ui.components.BottomMessage
 import com.mihomo.gateway.ui.components.EmptyState
+import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
+import com.mihomo.gateway.ui.components.RootResetEffect
 import com.mihomo.gateway.ui.theme.successColor
 import com.mihomo.gateway.ui.icons.GwIcon
 import com.mihomo.gateway.ui.components.SearchBar
 import com.mihomo.gateway.ui.components.SegmentedControl
-
-private data class TopoRow(
-    val clientIp: String,
-    val clientPort: String,
-    val group: String,
-    val proxy: String,
-    val rule: String,
-    val count: Int,
-    val idleCount: Int,
-    val traffic: Long
-)
 
 @Composable
 fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
@@ -86,22 +81,25 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
     var showCleanDialog by remember { mutableStateOf(false) }
     var showAutoDialog by remember { mutableStateOf(false) }
     var showCloseAllDialog by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     val autoCleanConfig by vm.autoCleanConfig.collectAsState()
     val message by vm.message.collectAsState()
     var aliasTarget by remember { mutableStateOf<DeviceSeen?>(null) }
     var pendingDirect by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingClearDirect by remember { mutableStateOf<Pair<String, String>?>(null) }
+    RootResetEffect {
+        expandedId = null
+        query = ""
+        deviceFilter = null
+        activityFilter = 0
+        mode = 0
+    }
     val directMacs by vm.directMacs.collectAsState()
 
     val neighborMap by vm.neighborMap.collectAsState()
     val deviceHistory by vm.deviceHistory.collectAsState()
+    val nodeNames by vm.nodeNames.collectAsState()
 
-    LaunchedEffect(message) {
-        if (message != null) {
-            kotlinx.coroutines.delay(4000)
-            vm.clearMessage()
-        }
-    }
     val macOf: (String) -> String = { ip -> neighborMap[ip]?.mac ?: "-" }
     val labelOf: (String) -> String = { ip ->
         if (ip.isBlank()) "未知设备"
@@ -144,16 +142,38 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
         2 -> deviceFiltered.filter { it.inactive }
         else -> deviceFiltered
     }
-    val filtered = remember(data, query) {
+    val nodeLabel: (String) -> String = { nodeName -> NodeDisplayNames.resolve(nodeName, nodeNames) }
+    val filtered = remember(data, query, nodeNames) {
         if (query.isBlank()) data
         else data.filter {
             it.host.contains(query, true) ||
                 it.rule.contains(query, true) ||
                 it.sourceIP.contains(query, true) ||
-                it.chains.any { c -> c.contains(query, true) }
+                it.chains.any { c -> c.contains(query, true) || nodeLabel(c).contains(query, true) }
         }
     }
 
+    // 被展开的连接已关闭或被筛选隐藏时自动收回，避免返回键先“空按”一次
+    LaunchedEffect(expandedId, filtered) {
+        val id = expandedId ?: return@LaunchedEffect
+        if (filtered.none { it.id == id }) expandedId = null
+    }
+
+    // 系统返回逐层收起临时状态：展开的连接 → 搜索 → 设备筛选 → 活跃筛选 → 拓扑视图（弹窗/菜单由各自窗口优先处理）
+    BackHandler(
+        enabled = expandedId != null || query.isNotBlank() || deviceFilter != null ||
+            activityFilter != 0 || mode != 0
+    ) {
+        when {
+            expandedId != null -> expandedId = null
+            query.isNotBlank() -> query = ""
+            deviceFilter != null -> deviceFilter = null
+            activityFilter != 0 -> activityFilter = 0
+            else -> mode = 0
+        }
+    }
+
+    Box(Modifier.fillMaxSize().dismissMessageOnAnyTouch { vm.clearMessage() }) {
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(
             Modifier.fillMaxWidth(),
@@ -181,68 +201,88 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                 paused = !paused
                 if (!paused) frozen = emptyList()
             }
-            HeaderIcon(
-                GwIcon.Close,
-                label = "关闭全部连接",
-                tint = MaterialTheme.colorScheme.error
-            ) { showCloseAllDialog = true }
+            Box {
+                HeaderIcon(
+                    GwIcon.More,
+                    label = "连接管理"
+                ) { showMoreMenu = true }
+                DropdownMenu(
+                    expanded = showMoreMenu,
+                    onDismissRequest = { showMoreMenu = false }
+                ) {
+                    val cleanable = vm.cleanCandidates(deviceFilter).size
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (cleanable > 0) "清理空闲连接（$cleanable）" else "清理空闲连接"
+                            )
+                        },
+                        enabled = cleanable > 0,
+                        onClick = {
+                            showMoreMenu = false
+                            showCleanDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (autoCleanConfig.first) "自动清理：已开启" else "自动清理：未开启") },
+                        onClick = {
+                            showMoreMenu = false
+                            showAutoDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("关闭全部连接", color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            showMoreMenu = false
+                            showCloseAllDialog = true
+                        }
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(8.dp))
         SegmentedControl(
             options = listOf("列表", "拓扑表", "拓扑图"),
             selectedIndex = mode,
-            onSelect = { mode = it },
+            onSelect = {
+                if (it != mode) expandedId = null
+                mode = it
+            },
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(8.dp))
 
+        SearchBar(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = if (mode == 0) "搜索域名 / 客户端 IP / 规则" else "过滤客户端 / 节点 / 规则"
+        )
+        Spacer(Modifier.height(8.dp))
+
         Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ActivityChip("全部 ${deviceFiltered.size}", activityFilter == 0) { activityFilter = 0 }
-                ActivityChip("活跃 $activeCount", activityFilter == 1) { activityFilter = 1 }
-                ActivityChip("空闲 $idleCount", activityFilter == 2) { activityFilter = 2 }
-            }
-            TextButton(
-                onClick = { showCleanDialog = true },
-                enabled = vm.cleanCandidates(deviceFilter).isNotEmpty()
-            ) { Text("清理空闲", maxLines = 1) }
-            TextButton(onClick = { showAutoDialog = true }) {
-                Text(if (autoCleanConfig.first) "自动·开" else "自动", maxLines = 1)
-            }
-        }
-        message?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 2.dp)
-            )
+            ActivityChip("全部 ${deviceFiltered.size}", activityFilter == 0) { activityFilter = 0 }
+            ActivityChip("活跃 $activeCount", activityFilter == 1) { activityFilter = 1 }
+            ActivityChip("空闲 $idleCount", activityFilter == 2) { activityFilter = 2 }
         }
 
         if (showCleanDialog) {
             val count = vm.cleanCandidates(deviceFilter).size
-            AlertDialog(
-                onDismissRequest = { showCleanDialog = false },
-                title = { Text("清理空闲连接") },
-                text = { Text("将关闭 $count 条空闲超过 10 分钟且没有任何流量的连接。") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showCleanDialog = false
-                        vm.cleanIdle(deviceFilter)
-                    }) { Text("清理") }
+            com.mihomo.gateway.ui.components.ConfirmDialog(
+                title = "清理空闲连接",
+                message = "将关闭 $count 条空闲超过 10 分钟且没有任何流量的连接。",
+                confirmLabel = "清理",
+                destructive = true,
+                onConfirm = {
+                    showCleanDialog = false
+                    vm.cleanIdle(deviceFilter)
                 },
-                dismissButton = {
-                    TextButton(onClick = { showCleanDialog = false }) { Text("取消") }
-                }
+                onDismiss = { showCleanDialog = false }
             )
         }
 
@@ -262,11 +302,11 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                             )
                         }
                         Text(
-                            "清理条件：空闲超过 30 分钟且没有任何流量；默认关闭。",
+                            "清理条件：空闲超过 30 分钟且无流量；默认关闭。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text("触发阈值（连接总数）", style = MaterialTheme.typography.labelMedium)
+                        Text("触发阈值", style = MaterialTheme.typography.labelMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(500, 800, 1200, 2000).forEach { value ->
                                 ActivityChip("$value", threshold == value) {
@@ -283,38 +323,22 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
         }
 
         if (showCloseAllDialog) {
-            AlertDialog(
-                onDismissRequest = { showCloseAllDialog = false },
-                title = { Text("关闭全部连接") },
-                text = {
-                    Text(
-                        "将关闭全部 ${raw.size} 条连接（含活跃连接），" +
-                            "所有设备的当前会话都会中断，且无法恢复。"
-                    )
+            com.mihomo.gateway.ui.components.ConfirmDialog(
+                title = "关闭全部连接",
+                message = "将关闭全部 ${raw.size} 条连接（含活跃连接），" +
+                    "所有设备的当前会话都会中断，且无法恢复。",
+                confirmLabel = "全部关闭",
+                destructive = true,
+                onConfirm = {
+                    showCloseAllDialog = false
+                    vm.closeAll()
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showCloseAllDialog = false
-                        vm.closeAll()
-                    }) {
-                        Text("全部关闭", color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showCloseAllDialog = false }) { Text("取消") }
-                }
+                onDismiss = { showCloseAllDialog = false }
             )
         }
 
-        SearchBar(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = if (mode == 0) "搜索域名 / 客户端 IP / 规则" else "过滤客户端 / 节点 / 规则"
-        )
-
-        Spacer(Modifier.height(6.dp))
-
         if (deviceHistory.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
             RecentDevices(
                 devices = deviceHistory.values.sortedByDescending { it.lastSeen },
                 online = data.map { it.sourceIP }.toSet(),
@@ -459,16 +483,23 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                 onOpenDevicePolicy = { AppContainer.navigator.openRulesSection(0) },
                 onMakeDeviceDirect = { ip, mac -> pendingDirect = ip to mac },
                 directMacs = directMacs,
+                nodeLabel = nodeLabel,
                 onCancelDirect = { ip, mac -> pendingClearDirect = ip to mac }
             )
 
             1 -> {
                 val rows = remember(filtered) { aggregate(filtered) }
-                TopologyTable(rows, data, labelOf)
+                TopologyTable(rows, data, labelOf, nodeLabel)
             }
 
-            else -> TopologyGraph(filtered, labelOf)
+            else -> TopologyGraph(filtered, labelOf, nodeNames = nodeNames)
         }
+    }
+    BottomMessage(
+        message = message,
+        onDismiss = vm::clearMessage,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
+    )
     }
 }
 
@@ -483,6 +514,7 @@ private fun ConnectionList(
     onOpenDevicePolicy: () -> Unit,
     onMakeDeviceDirect: (String, String) -> Unit,
     directMacs: Set<String> = emptySet(),
+    nodeLabel: (String) -> String = { it },
     onCancelDirect: (String, String) -> Unit = { _, _ -> }
 ) {
     LazyColumn(
@@ -499,9 +531,10 @@ private fun ConnectionList(
                 mac = mac,
                 onQuickRule = onQuickRule,
                 onOpenDevicePolicy = onOpenDevicePolicy,
-                onMakeDeviceDirect = { mac -> onMakeDeviceDirect(conn.sourceIP, mac) },
+                onMakeDeviceDirect = { deviceMac -> onMakeDeviceDirect(conn.sourceIP, deviceMac) },
                 isDirectDevice = mac.isNotBlank() && directMacs.contains(mac.lowercase()),
-                onCancelDirect = { mac -> onCancelDirect(conn.sourceIP, mac) }
+                nodeLabel = nodeLabel,
+                onCancelDirect = { deviceMac -> onCancelDirect(conn.sourceIP, deviceMac) }
             )
         }
     }
@@ -511,7 +544,8 @@ private fun ConnectionList(
 private fun TopologyTable(
     rows: List<TopoRow>,
     all: List<ConnectionInfo>,
-    labelOf: (String) -> String
+    labelOf: (String) -> String,
+    nodeLabel: (String) -> String = { it }
 ) {
     val devices = all.map { it.sourceIP }.distinct().size
     val totalTraffic = rows.sumOf { it.traffic }
@@ -590,15 +624,9 @@ private fun TopologyTable(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         items(sortedRows, key = { "${it.clientIp}|${it.clientPort}|${it.group}|${it.proxy}|${it.rule}" }) { row ->
-            val shape = RoundedCornerShape(16.dp)
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .alpha(if (row.count > 0 && row.idleCount >= row.count) 0.42f else 1f)
-                    .clip(shape)
-                    .background(MaterialTheme.colorScheme.surface)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape)
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
+            com.mihomo.gateway.ui.components.AppCard(
+                modifier = Modifier.alpha(if (row.count > 0 && row.idleCount >= row.count) 0.42f else 1f),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Row(
@@ -617,7 +645,7 @@ private fun TopologyTable(
                     )
                 }
                 Text(
-                    "${if (row.clientIp.isBlank()) "未知设备" else "${row.clientIp}:${row.clientPort}"} → ${row.proxy}  (${groupLabel(row.group)})",
+                    "${if (row.clientIp.isBlank()) "未知设备" else "${row.clientIp}:${row.clientPort}"} → ${nodeLabel(row.proxy)}  (${groupLabel(row.group)})",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -642,7 +670,7 @@ private fun TopologyTable(
 }
 
 @Composable
-private fun ConnectionRow(
+internal fun ConnectionRow(
     conn: ConnectionInfo,
     expanded: Boolean,
     onToggle: () -> Unit,
@@ -652,24 +680,17 @@ private fun ConnectionRow(
     onOpenDevicePolicy: () -> Unit,
     onMakeDeviceDirect: (String) -> Unit,
     isDirectDevice: Boolean = false,
+    nodeLabel: (String) -> String = { it },
     onCancelDirect: (String) -> Unit = {}
 ) {
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
+    com.mihomo.gateway.ui.components.AppCard(
+        modifier = Modifier
             .alpha(if (conn.inactive) 0.42f else 1f)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surface)
-            .border(
-                1.dp,
-                if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                shape
-            )
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .clickable(onClick = onToggle),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        borderColor = if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -684,7 +705,7 @@ private fun ConnectionRow(
                         append(conn.policySource.ifBlank { "普通设备" })
                         append(" · ").append(conn.network)
                         append(" · ").append(conn.rule.ifBlank { "-" })
-                        append(" · ").append(conn.chains.joinToString(" → "))
+                        append(" · ").append(conn.chains.joinToString(" → ") { nodeLabel(it) })
                         if (conn.inactive) append(" · 空闲 ").append(formatIdle(conn.idleSeconds))
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -728,7 +749,7 @@ private fun ConnectionRow(
                 append(conn.rule.ifBlank { "-" })
                 if (conn.rulePayload.isNotBlank()) append(": ${conn.rulePayload}")
             })
-            KeyValue("链路", conn.chains.joinToString(" → ").ifBlank { "-" })
+            KeyValue("链路", conn.chains.joinToString(" → ") { nodeLabel(it) }.ifBlank { "-" })
             KeyValue("已持续", formatDuration(System.currentTimeMillis() - conn.start))
             if (conn.host.isNotBlank() || isValidMac(mac)) {
                 Spacer(Modifier.height(2.dp))
@@ -863,48 +884,8 @@ private fun RecentDevices(
     }
 }
 
-private fun aggregate(connections: List<ConnectionInfo>): List<TopoRow> {
-    data class Key(
-        val ip: String,
-        val port: String,
-        val group: String,
-        val proxy: String,
-        val rule: String
-    )
-
-    val map = linkedMapOf<Key, Triple<Int, Int, Long>>()
-    connections.forEach { conn ->
-        val group = conn.chains.getOrNull(1) ?: "DIRECT"
-        val proxy = conn.chains.getOrNull(0) ?: "DIRECT"
-        val rule = buildString {
-            append(conn.rule.ifBlank { "Match" })
-            if (conn.rulePayload.isNotBlank()) append(": ${conn.rulePayload}")
-        }
-        val key = Key(conn.sourceIP, conn.sourcePort, group, proxy, rule)
-        val (count, idle, traffic) = map[key] ?: Triple(0, 0, 0L)
-        map[key] = Triple(
-            count + 1,
-            idle + if (conn.inactive) 1 else 0,
-            traffic + conn.upload + conn.download
-        )
-    }
-
-    return map.map { (key, value) ->
-        TopoRow(
-            clientIp = key.ip,
-            clientPort = key.port,
-            group = key.group,
-            proxy = key.proxy,
-            rule = key.rule,
-            count = value.first,
-            idleCount = value.second,
-            traffic = value.third
-        )
-    }.sortedByDescending { it.traffic }
-}
-
 @Composable
-private fun ActivityChip(text: String, selected: Boolean, onClick: () -> Unit) {
+internal fun ActivityChip(text: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
     val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -927,40 +908,8 @@ private fun ActivityChip(text: String, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
-private fun formatIdle(seconds: Long): String = when {
-    seconds < 60 -> "${seconds}s"
-    seconds < 3600 -> "${seconds / 60}m"
-    else -> "${seconds / 3600}h${(seconds % 3600) / 60}m"
-}
-
-private fun isValidMac(raw: String): Boolean =
-    Regex("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$").matches(raw.trim())
-
-private fun groupLabel(group: String): String = when (group) {
-    "DIRECT" -> "直连"
-    "REJECT" -> "拦截"
-    else -> group
-}
-
-private fun formatBytes(bytes: Long): String = when {
-    bytes < 1024 -> "${bytes}B"
-    bytes < 1024 * 1024 -> String.format("%.1fKB", bytes / 1024.0)
-    else -> String.format("%.1fMB", bytes / 1024.0 / 1024.0)
-}
-
-private fun formatDuration(ms: Long): String {
-    val seconds = ms / 1000
-    val minutes = seconds / 60
-    val hours = minutes / 60
-    return when {
-        seconds < 60 -> "${seconds}s"
-        minutes < 60 -> "${minutes}m ${seconds % 60}s"
-        else -> "${hours}h ${minutes % 60}m"
-    }
-}
-
 @Composable
-private fun HeaderIcon(
+internal fun HeaderIcon(
     icon: GwIcon,
     label: String,
     selected: Boolean = false,

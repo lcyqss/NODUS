@@ -2,9 +2,6 @@ package com.mihomo.gateway.ui.settings
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -137,9 +134,7 @@ internal fun ComponentsSection(
     onGeoHistory: () -> Unit,
     onGeoAutoUpdate: (Boolean) -> Unit,
     onGeoInterval: () -> Unit,
-    onGeoUpdate: () -> Unit,
-    onUpdateHistory: () -> Unit,
-    onCleanup: () -> Unit
+    onGeoUpdate: () -> Unit
 ) {
     SettingsGroup("运行组件") {
         SettingsSubheader("内核")
@@ -216,20 +211,6 @@ internal fun ComponentsSection(
             },
             enabled = !busy,
             onClick = onGeoUpdate
-        )
-
-        SettingsDivider()
-        SettingsSubheader("维护")
-        SettingsRow(
-            title = "更新记录",
-            subtitle = "Geo / 内核 / 应用更新与检查历史",
-            onClick = onUpdateHistory
-        )
-        SettingsDivider()
-        SettingsRow(
-            title = "清理运行数据（卸载前）",
-            subtitle = "停止网关、清除规则、删除 ${AppConfig.BASE_DIR}",
-            onClick = onCleanup
         )
     }
 }
@@ -311,7 +292,9 @@ internal fun DiagnosticsSection(
     healthDetail: String? = null,
     onLogs: () -> Unit,
     onDiagnostics: () -> Unit,
-    onHealth: () -> Unit
+    onHealth: () -> Unit,
+    onHistory: () -> Unit,
+    onCleanup: () -> Unit
 ) {
     SettingsGroup("诊断") {
         SettingsRow(
@@ -336,6 +319,20 @@ internal fun DiagnosticsSection(
                 else -> "正常"
             },
             onClick = onHealth
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+    SettingsGroup("记录与维护") {
+        SettingsRow(
+            title = "更新记录",
+            subtitle = "Geo / 内核 / 应用更新与检查历史",
+            onClick = onHistory
+        )
+        SettingsDivider()
+        SettingsRow(
+            title = "清理运行数据（卸载前）",
+            subtitle = "停止网关、清除规则、删除 ${AppConfig.BASE_DIR}",
+            onClick = onCleanup
         )
     }
 }

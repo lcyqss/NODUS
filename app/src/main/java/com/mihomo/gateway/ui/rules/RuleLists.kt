@@ -1,5 +1,6 @@
 package com.mihomo.gateway.ui.rules
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,11 +20,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -39,8 +43,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +57,7 @@ import com.mihomo.gateway.model.RuleInfo
 import com.mihomo.gateway.model.RuleKind
 import com.mihomo.gateway.model.displayRuleType
 import com.mihomo.gateway.model.normalizeRuleType
+import com.mihomo.gateway.ui.components.AppCard
 import com.mihomo.gateway.ui.components.EmptyState
 import com.mihomo.gateway.ui.components.SearchBar
 import com.mihomo.gateway.ui.icons.GwIcon
@@ -61,6 +68,7 @@ internal fun CustomRulesList(
     conflicts: Set<String>,
     conflictDetails: Map<String, String> = emptyMap(),
     invalidTargets: Set<String> = emptySet(),
+    targetLabels: Map<String, String> = emptyMap(),
     onToggle: (CustomRule, Boolean) -> Unit,
     onMove: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit,
@@ -82,6 +90,7 @@ internal fun CustomRulesList(
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val rowStepPx = with(LocalDensity.current) { 76.dp.toPx() }
+    val haptic = LocalHapticFeedback.current
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -104,7 +113,7 @@ internal fun CustomRulesList(
                     rules.filter { it.key() in conflicts }.forEach { rule ->
                         val detail = conflictDetails[rule.key()]
                         Text(
-                            "· ${rule.kind.wire},${rule.value},${rule.target}" +
+                            "· ${rule.kind.wire},${rule.value},${targetLabels[rule.target]?.takeIf { it.isNotBlank() } ?: rule.target}" +
                                 if (detail.isNullOrBlank()) "" else " ↔ 订阅 $detail",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -115,51 +124,60 @@ internal fun CustomRulesList(
                 }
             }
         }
-        items(rules, key = { it.id }) { rule ->
+        itemsIndexed(rules, key = { _, rule -> rule.id }) { index, rule ->
             val conflict = conflicts.contains(rule.key())
             val invalidTarget = rule.id in invalidTargets
             val dragging = draggingId == rule.id
+            var rowMenu by remember(rule.id) { mutableStateOf(false) }
+            val minOffset = -index * rowStepPx
+            val maxOffset = (rules.lastIndex - index) * rowStepPx
+            val rowModifier = Modifier
+                .fillMaxWidth()
+                .height(68.dp)
+                .graphicsLayer {
+                    translationY = if (dragging) dragOffset else 0f
+                    shadowElevation = if (dragging) 8.dp.toPx() else 0f
+                    scaleX = if (dragging) 1.01f else 1f
+                    scaleY = if (dragging) 1.01f else 1f
+                }
+                .pointerInput(rule.id, index, rules.size) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            draggingId = rule.id
+                            dragOffset = 0f
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            dragOffset = (dragOffset + amount.y).coerceIn(minOffset, maxOffset)
+                        },
+                        onDragEnd = {
+                            val steps = kotlin.math.round(dragOffset / rowStepPx).toInt()
+                            repeat(kotlin.math.abs(steps)) {
+                                onMove(rule.id, steps < 0)
+                            }
+                            draggingId = null
+                            dragOffset = 0f
+                        },
+                        onDragCancel = {
+                            draggingId = null
+                            dragOffset = 0f
+                        }
+                    )
+                }
+            AppCard(
+                modifier = rowModifier,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                verticalArrangement = Arrangement.Center,
+                containerColor = if (dragging) MaterialTheme.colorScheme.surfaceVariant
+                else MaterialTheme.colorScheme.surface,
+                borderColor = if (dragging) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            ) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
-                    .graphicsLayer { translationY = if (dragging) dragOffset else 0f }
-                    .pointerInput(rule.id) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = {
-                                draggingId = rule.id
-                                dragOffset = 0f
-                            },
-                            onDrag = { change, amount ->
-                                change.consume()
-                                dragOffset += amount.y
-                            },
-                            onDragEnd = {
-                                val steps = kotlin.math.round(dragOffset / rowStepPx).toInt()
-                                repeat(kotlin.math.abs(steps)) {
-                                    onMove(rule.id, steps < 0)
-                                }
-                                draggingId = null
-                                dragOffset = 0f
-                            },
-                            onDragCancel = {
-                                draggingId = null
-                                dragOffset = 0f
-                            }
-                        )
-                    }
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(
-                        if (dragging) MaterialTheme.colorScheme.surfaceVariant
-                        else MaterialTheme.colorScheme.surface
-                    )
-                    .border(
-                        1.dp,
-                        if (dragging) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                        RoundedCornerShape(16.dp)
-                    )
-                    .padding(horizontal = 8.dp),
+                    .clickable(onClickLabel = "编辑规则") { onEdit(rule) },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 GwIcon(
@@ -173,7 +191,7 @@ internal fun CustomRulesList(
                         RuleTag(rule.kind.wire, kindColor(rule.kind))
                         Spacer(Modifier.width(4.dp))
                         RuleTag(
-                            rule.target,
+                            targetLabels[rule.target]?.takeIf { it.isNotBlank() } ?: rule.target,
                             MaterialTheme.colorScheme.secondary,
                             Modifier.weight(1f, fill = false)
                         )
@@ -199,16 +217,45 @@ internal fun CustomRulesList(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        RuleAction("✎", description = "编辑规则", color = MaterialTheme.colorScheme.primary) {
-                            onEdit(rule)
-                        }
-                        RuleAction("↑", description = "上移规则") { onMove(rule.id, true) }
-                        RuleAction("↓", description = "下移规则") { onMove(rule.id, false) }
-                        RuleAction("✕", description = "删除规则", color = MaterialTheme.colorScheme.error) {
-                            onDelete(rule.id)
+                        Box {
+                            RuleAction("⋯", description = "更多操作") { rowMenu = true }
+                            DropdownMenu(
+                                expanded = rowMenu,
+                                onDismissRequest = { rowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("编辑") },
+                                    onClick = {
+                                        rowMenu = false
+                                        onEdit(rule)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("上移") },
+                                    onClick = {
+                                        rowMenu = false
+                                        onMove(rule.id, true)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("下移") },
+                                    onClick = {
+                                        rowMenu = false
+                                        onMove(rule.id, false)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        rowMenu = false
+                                        onDelete(rule.id)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -295,6 +342,12 @@ private fun ruleTypeColor(type: String): Color {
 internal fun BuiltInRulesList(rules: List<RuleInfo>) {
     var query by rememberSaveable { mutableStateOf("") }
     var typeFilter by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // 搜索/类型筛选逐层清除；先清搜索文本，再恢复「全部」类型
+    BackHandler(enabled = query.isNotBlank() || typeFilter != null) {
+        if (query.isNotBlank()) query = "" else typeFilter = null
+    }
+
     val types = remember(rules) { rules.map { displayRuleType(it.type) }.distinct() }
     val filtered = remember(rules, query, typeFilter) {
         rules.filter { rule ->

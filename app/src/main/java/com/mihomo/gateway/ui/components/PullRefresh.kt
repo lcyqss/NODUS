@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -25,18 +26,20 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * 下拉刷新容器：内容跟手下移，顶部显示细进度环，松手触发 onRefresh。
+ * 下拉刷新容器：内容跟手下移，顶部显示细进度环，松手触发 suspend onRefresh。
+ * 刷新指示器跟随真实刷新协程结束，不再使用固定延时。
  * 需要内部有可滚动内容（LazyColumn / verticalScroll）才能收到下拉手势。
  */
 @Composable
-fun PullRefreshBox(onRefresh: () -> Unit, content: @Composable () -> Unit) {
+fun PullRefreshBox(onRefresh: suspend () -> Unit, content: @Composable () -> Unit) {
     val density = LocalDensity.current
     val threshold = with(density) { 56.dp.toPx() }
     val maxPull = with(density) { 96.dp.toPx() }
+    val scope = rememberCoroutineScope()
     var pull by remember { mutableFloatStateOf(0f) }
     var refreshing by remember { mutableStateOf(false) }
     val currentOnRefresh by rememberUpdatedState(onRefresh)
@@ -66,12 +69,20 @@ fun PullRefreshBox(onRefresh: () -> Unit, content: @Composable () -> Unit) {
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (pull <= 0f) return Velocity.Zero
-                if (pull >= threshold && !refreshing) {
+                if (refreshing) return Velocity(0f, available.y)
+                if (pull >= threshold) {
                     refreshing = true
-                    currentOnRefresh()
                     pull = threshold
-                    delay(700)
-                    refreshing = false
+                    val refresh = currentOnRefresh
+                    scope.launch {
+                        try {
+                            refresh()
+                        } finally {
+                            refreshing = false
+                            animate(pull, 0f) { value, _ -> pull = value }
+                        }
+                    }
+                    return Velocity(0f, available.y)
                 }
                 animate(pull, 0f) { value, _ -> pull = value }
                 return Velocity(0f, available.y)

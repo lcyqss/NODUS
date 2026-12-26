@@ -35,7 +35,7 @@ private data class NavItem(val label: String, val icon: GwIcon)
 
 private val items = listOf(
     NavItem("首页", GwIcon.Overview),
-    NavItem("代理", GwIcon.Proxy),
+    NavItem("节点", GwIcon.Proxy),
     NavItem("分流", GwIcon.Logs),
     NavItem("连接", GwIcon.Connections),
     NavItem("设置", GwIcon.Settings)
@@ -101,9 +101,9 @@ fun AppNav() {
             tabStates.SaveableStateProvider(tab) {
                 when (tab) {
                     0 -> OverviewScreen(
-                        onOpenNodes = { AppContainer.navigator.selectTab(1) },
-                        onOpenRules = { AppContainer.navigator.selectTab(2) },
-                        onOpenSettings = { AppContainer.navigator.selectTab(4) }
+                        onOpenNodes = { AppContainer.navigator.selectTabRoot(1) },
+                        onOpenRules = { AppContainer.navigator.selectTabRoot(2) },
+                        onOpenSettings = { AppContainer.navigator.selectTabRoot(4) }
                     )
                     1 -> ProxiesScreen()
                     2 -> RulesScreen()

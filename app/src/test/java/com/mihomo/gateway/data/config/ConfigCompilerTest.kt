@@ -191,6 +191,31 @@ class ConfigCompilerTest {
     }
 
     @Test
+    fun `info nodes are stripped from template proxies and strategy groups`() {
+        val raw = """
+            proxy-groups:
+              - { name: PROXY, type: select, proxies: [AUTO, 剩余流量：423.03 GB, HK-01] }
+              - { name: AUTO, type: url-test, proxies: [剩余流量：423.03 GB, HK-01, 套餐到期：2027-03-07] }
+              - { name: FB, type: fallback, proxies: [套餐到期：2027-03-07, HK-01] }
+            rules:
+              - MATCH,PROXY
+            proxies:
+              - { name: 剩余流量：423.03 GB, type: vless, server: 1.1.1.1, port: 443, uuid: x }
+              - { name: 套餐到期：2027-03-07, type: vless, server: 1.1.1.1, port: 443, uuid: x }
+              - { name: HK-01, type: ss, server: 1.1.1.1, port: 1, cipher: aes-128-gcm, password: x }
+        """.trimIndent()
+        val compiled = ConfigCompiler.compile(raw, ManagedSections())
+        assertFalse(compiled.contains("剩余流量"))
+        assertFalse(compiled.contains("套餐到期"))
+        assertTrue(compiled.contains("HK-01"))
+        assertTrue(compiled.contains("AUTO"))
+        assertEquals(1, Regex("name: HK-01").findAll(compiled).count())
+
+        val twice = ConfigCompiler.compile(compiled, ManagedSections())
+        assertEquals(compiled.trimEnd(), twice.trimEnd())
+    }
+
+    @Test
     fun `previously injected original-name snapshot proxy can be removed and kept original wins`() {
         val archivedOld = mapOf(
             "name" to "OLD-NODE",

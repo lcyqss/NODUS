@@ -11,6 +11,8 @@ import com.mihomo.gateway.core.ShellExecutor
 import com.mihomo.gateway.core.ShellLog
 import com.mihomo.gateway.core.ShellRecord
 import com.mihomo.gateway.data.api.MihomoApi
+import com.mihomo.gateway.data.repo.GatewayConfCodec
+import com.mihomo.gateway.data.repo.ProxyRepository
 import com.mihomo.gateway.data.store.BranchSnapshotStore
 import com.mihomo.gateway.data.store.BranchSnapshotText
 import com.mihomo.gateway.data.store.LogStore
@@ -43,7 +45,8 @@ class DiagnosticsViewModel(
     private val api: MihomoApi = AppContainer.api,
     private val shell: ShellExecutor = AppContainer.shell,
     private val logStore: LogStore = AppContainer.logStore,
-    private val branchSnapshots: BranchSnapshotStore = AppContainer.branchSnapshots
+    private val branchSnapshots: BranchSnapshotStore = AppContainer.branchSnapshots,
+    private val proxies: ProxyRepository = AppContainer.proxies
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(DiagnosticsState())
@@ -146,31 +149,17 @@ class DiagnosticsViewModel(
         ).stdout
         val dnsFailures = dnsRaw.trim().toIntOrNull() ?: -1
 
-        val udpConf = shell.run("grep -m1 '^UDP_PROXY=' /data/adb/mihomo/gateway.conf 2>/dev/null").stdout
-        val udpProxyEnabled = udpConf.contains("=1")
+        val udpProxyEnabled = GatewayConfCodec.parse(
+            shell.run("cat ${AppConfig.BASE_DIR}/gateway.conf 2>/dev/null").stdout
+        )?.udpProxy == true
 
         var nodeName = ""
         var nodeDelay = -1
-        api.proxies().onSuccess { list ->
-            val byName = list.associateBy { it.name }
-            val groups = list.filter {
-                it.isGroup && !it.now.isNullOrBlank() &&
-                    !com.mihomo.gateway.data.policy.ProxyCatalog.isInternalGroup(it.name) &&
-                    it.name != "GLOBAL"
-            }
-            val nested = groups.flatMap { it.all }.toSet()
-            val topLevel = groups.filter { it.name !in nested }
-            val start = topLevel.firstOrNull { !com.mihomo.gateway.model.ProxyNames.isInfoNode(it.now.orEmpty()) }
-                ?: topLevel.firstOrNull()
-                ?: groups.firstOrNull()
-            var current = start?.now
-            val seen = mutableSetOf<String>()
-            while (current != null && seen.add(current)) {
-                val next = byName[current]
-                if (next?.isGroup == true) current = next.now else break
-            }
-            nodeName = current?.takeUnless { com.mihomo.gateway.model.ProxyNames.isInfoNode(it) }.orEmpty()
-            nodeDelay = byName[nodeName]?.delay ?: -1
+        proxies.snapshot().onSuccess { snapshot ->
+            val selection = snapshot.currentNode()
+            val rawName = selection.nodeName.orEmpty()
+            nodeName = rawName.takeIf { it.isNotBlank() }?.let { snapshot.label(it) }.orEmpty()
+            nodeDelay = if (rawName.isBlank()) -1 else snapshot.nodes.firstOrNull { it.name == rawName }?.delay ?: -1
         }
         _state.update {
             it.copy(

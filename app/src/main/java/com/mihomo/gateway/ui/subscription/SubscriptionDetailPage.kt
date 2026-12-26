@@ -1,8 +1,10 @@
 package com.mihomo.gateway.ui.subscription
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,14 +15,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,11 +32,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mihomo.gateway.model.ProviderMeta
 import com.mihomo.gateway.model.SubscriptionContribution
@@ -47,18 +45,11 @@ import com.mihomo.gateway.ui.components.SettingsDivider
 import com.mihomo.gateway.ui.components.SettingsGroup
 import com.mihomo.gateway.ui.components.SettingsRow
 import com.mihomo.gateway.ui.components.SubPageHeader
-import kotlin.math.roundToInt
 
 /**
  * 单个订阅的详情：名称/链接、自动更新、Provider（只读）、立即更新、设为当前、删除。
  * Provider 元数据来自该订阅的缓存配置；健康检查仅当前订阅可用。
  */
-private fun formatCacheBytes(bytes: Long): String = when {
-    bytes < 1024 -> "${bytes}B"
-    bytes < 1024 * 1024 -> String.format(java.util.Locale.getDefault(), "%.1fKB", bytes / 1024.0)
-    else -> String.format(java.util.Locale.getDefault(), "%.1fMB", bytes / 1024.0 / 1024.0)
-}
-
 @Composable
 fun SubscriptionDetailPage(
     profile: SubscriptionProfile,
@@ -92,6 +83,12 @@ fun SubscriptionDetailPage(
     var customInterval by rememberSaveable { mutableStateOf(false) }
     var customMinutes by rememberSaveable { mutableStateOf(10) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+    val hasUnsavedEdits = name != profile.name || url != profile.url
+    val requestBack = {
+        if (hasUnsavedEdits) showDiscardConfirm = true else onBack()
+    }
+    BackHandler(onBack = requestBack)
     var pendingUrlSave by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     var providers by remember(profile.id) { mutableStateOf<List<ProviderMeta>>(emptyList()) }
     var providersLoaded by remember(profile.id) { mutableStateOf(false) }
@@ -115,7 +112,7 @@ fun SubscriptionDetailPage(
                 !profile.enabledAsNodeSource -> "节点源订阅（已暂停）"
                 else -> "节点源订阅"
             },
-            onBack = onBack
+            onBack = requestBack
         )
 
         Spacer(Modifier.height(12.dp))
@@ -165,7 +162,7 @@ fun SubscriptionDetailPage(
                 }
             },
             supportingText = {
-                Text("链接可能包含订阅令牌，默认隐藏；点击「显示」查看或编辑")
+                Text("默认隐藏，可能包含订阅令牌")
             },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             modifier = Modifier.fillMaxWidth()
@@ -195,7 +192,6 @@ fun SubscriptionDetailPage(
         SettingsGroup("更新") {
             SettingsRow(
                 title = "自动更新",
-                subtitle = "仅对这个订阅生效",
                 value = intervalLabel(profile.autoUpdateMinutes),
                 enabled = !busy,
                 onClick = { intervalMenu = true }
@@ -215,8 +211,7 @@ fun SubscriptionDetailPage(
                         text = { Text("自定义…") },
                         onClick = {
                             intervalMenu = false
-                            customMinutes = profile.autoUpdateMinutes
-                                .takeIf { it >= 10 }?.let { (it / 10) * 10 } ?: 10
+                            customMinutes = customIntervalStart(profile.autoUpdateMinutes)
                             customInterval = true
                         }
                     )
@@ -274,9 +269,9 @@ fun SubscriptionDetailPage(
                 SettingsRow(
                     title = "被设备/域名策略引用",
                     subtitle = if (contribution.referencedBranches > 0) {
-                        "点击按最新节点池刷新这些策略的节点快照"
+                        "按最新节点池刷新策略快照"
                     } else {
-                        "暂无设备 / 域名策略引用此订阅节点"
+                        "暂无设备 / 域名策略引用"
                     },
                     value = "${contribution.referencedBranches} 个",
                     enabled = !busy && contribution.referencedBranches > 0,
@@ -318,45 +313,20 @@ fun SubscriptionDetailPage(
                 else -> providers.forEachIndexed { index, provider ->
                     SettingsRow(
                         title = provider.name,
-                        subtitle = buildString {
-                            append(provider.type)
-                            if (provider.nodeCount >= 0) append(" · ${provider.nodeCount} 节点")
-                            if (provider.updatedAt > 0) append(" · 更新 ").append(formatTime(provider.updatedAt))
-                            if (provider.intervalSec > 0) {
-                                val interval = when {
-                                    provider.intervalSec >= 3600 && provider.intervalSec % 3600 == 0 ->
-                                        "${provider.intervalSec / 3600} 小时"
-                                    provider.intervalSec >= 60 -> "${(provider.intervalSec + 59) / 60} 分钟"
-                                    else -> "${provider.intervalSec} 秒"
-                                }
-                                append(" · 每 ").append(interval)
-                                if (provider.updatedAt > 0) {
-                                    val nextAt = provider.updatedAt + provider.intervalSec * 1000L
-                                    append(" · 下次 ").append(formatTime(nextAt))
-                                }
-                            }
-                            if (provider.cacheBytes > 0) {
-                                append(" · 缓存 ").append(formatCacheBytes(provider.cacheBytes))
-                            }
-                            if (provider.url.isNotBlank()) {
-                                append(" · ")
-                                append(maskUrl(provider.url))
-                            }
-                            if (provider.error.isNotBlank()) {
-                                append(" · 错误：").append(provider.error.take(40))
-                            }
-                        },
+                        subtitle = providerSubtitle(provider),
                         showChevron = false,
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (onRefreshProvider != null) {
                                     TextButton(
                                         onClick = { onRefreshProvider(provider.name) },
-                                        enabled = !busy && !providerRefreshing && providerRefreshingName != provider.name
+                                        enabled = !busy && !providerRefreshing && providerRefreshingName != provider.name,
+                                        modifier = Modifier.height(28.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                     ) {
                                         if (providerRefreshingName == provider.name) {
                                             CircularProgressIndicator(
-                                                modifier = Modifier.size(14.dp),
+                                                modifier = Modifier.size(12.dp),
                                                 strokeWidth = 2.dp
                                             )
                                         } else {
@@ -367,11 +337,13 @@ fun SubscriptionDetailPage(
                                 if (active) {
                                     TextButton(
                                         onClick = { onProviderHealthCheck(provider.name) },
-                                        enabled = !busy && !providerRefreshing && providerChecking != provider.name
+                                        enabled = !busy && !providerRefreshing && providerChecking != provider.name,
+                                        modifier = Modifier.height(28.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                     ) {
                                         if (providerChecking == provider.name) {
                                             CircularProgressIndicator(
-                                                modifier = Modifier.size(14.dp),
+                                                modifier = Modifier.size(12.dp),
                                                 strokeWidth = 2.dp
                                             )
                                         } else {
@@ -404,12 +376,6 @@ fun SubscriptionDetailPage(
             }
             Spacer(Modifier.height(8.dp))
         }
-        Text(
-            "Provider 健康检查仅在当前模板且内核运行时生效",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
         Spacer(Modifier.height(16.dp))
 
         TextButton(
@@ -423,104 +389,53 @@ fun SubscriptionDetailPage(
         Spacer(Modifier.height(12.dp))
     }
 
+    if (showDiscardConfirm) {
+        DiscardEditsDialog(
+            onConfirmDiscard = {
+                showDiscardConfirm = false
+                onBack()
+            },
+            onDismiss = { showDiscardConfirm = false }
+        )
+    }
+
     pendingUrlSave?.let { (saveName, saveUrl, alsoUpdate) ->
-        AlertDialog(
-            onDismissRequest = { pendingUrlSave = null },
-            title = { Text("修改订阅链接？") },
-            text = {
-                Text(
-                    "将把「${profile.name}」的链接替换为新地址" +
-                        (if (alsoUpdate) "并立即下载更新。" else "，原缓存将失效。") +
-                        "\n\n" +
-                        "当前有 ${contribution?.referencedBranches ?: 0} 个设备/域名策略引用该订阅的节点；" +
-                        "更新后这些策略仍使用旧枝干快照，可在「被设备/域名策略引用」处点击刷新。"
-                )
+        PendingUrlSaveDialog(
+            profileName = profile.name,
+            referencedBranches = contribution?.referencedBranches ?: 0,
+            alsoUpdate = alsoUpdate,
+            onConfirm = {
+                pendingUrlSave = null
+                if (alsoUpdate) onSaveAndUpdate(saveName, saveUrl) else onSave(saveName, saveUrl)
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingUrlSave = null
-                    if (alsoUpdate) onSaveAndUpdate(saveName, saveUrl) else onSave(saveName, saveUrl)
-                }) { Text(if (alsoUpdate) "保存并更新" else "保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingUrlSave = null }) { Text("取消") }
-            }
+            onDismiss = { pendingUrlSave = null }
         )
     }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("删除订阅？") },
-            text = {
-                Text(
-                    if (active) {
-                        "「${profile.name}」是当前订阅，删除后会自动切换到剩余订阅；没有剩余订阅则保留当前节点配置。"
-                    } else {
-                        "将删除「${profile.name}」及其缓存配置。"
-                    }
-                )
+        ConfirmDeleteSubscriptionDialog(
+            message = if (active) {
+                "「${profile.name}」是当前订阅，删除后会自动切换到剩余订阅；没有剩余订阅则保留当前节点配置。"
+            } else {
+                "将删除「${profile.name}」及其缓存配置。"
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    onDelete()
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            onConfirm = {
+                confirmDelete = false
+                onDelete()
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
-            }
+            onDismiss = { confirmDelete = false }
         )
     }
 
     if (customInterval) {
-        AlertDialog(
-            onDismissRequest = { customInterval = false },
-            title = { Text("自定义自动更新间隔") },
-            text = {
-                Column {
-                    Text(
-                        intervalLabel(customMinutes),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(
-                            onClick = { customMinutes = (customMinutes - 10).coerceAtLeast(10) }
-                        ) { Text("-10 分钟") }
-                        OutlinedButton(
-                            onClick = { customMinutes = (customMinutes + 10).coerceAtMost(1440) }
-                        ) { Text("+10 分钟") }
-                    }
-                    Slider(
-                        value = customMinutes.toFloat(),
-                        onValueChange = {
-                            customMinutes = ((it / 10f).roundToInt() * 10).coerceIn(10, 1440)
-                        },
-                        valueRange = 10f..1440f,
-                        steps = 142
-                    )
-                    Text(
-                        "范围 10 分钟 – 24 小时，步进 10 分钟",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+        CustomIntervalDialog(
+            minutes = customMinutes,
+            onMinutesChange = { customMinutes = it },
+            onConfirm = {
+                onSetInterval(customMinutes)
+                customInterval = false
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    onSetInterval(customMinutes)
-                    customInterval = false
-                }) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { customInterval = false }) { Text("取消") }
-            }
+            onDismiss = { customInterval = false }
         )
     }
 }

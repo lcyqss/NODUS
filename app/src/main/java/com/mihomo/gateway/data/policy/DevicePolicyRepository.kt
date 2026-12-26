@@ -246,7 +246,7 @@ class DevicePolicyRepositoryImpl(
     private fun NodeInfo.toBranchNode(definitions: Map<String, Map<String, Any?>>): BranchNode =
         BranchNode(
             key = key,
-            alias = name,
+            alias = frozenAlias,
             type = type,
             sourceName = sourceName,
             subscriptionId = subscriptionId,

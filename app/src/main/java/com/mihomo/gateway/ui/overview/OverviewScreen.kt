@@ -1,6 +1,5 @@
 package com.mihomo.gateway.ui.overview
 
-import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,19 +19,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,17 +38,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -61,19 +49,19 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mihomo.gateway.core.HealthLevel
 import com.mihomo.gateway.core.healthLevel
-import com.mihomo.gateway.ui.components.KeyValueRow
+import com.mihomo.gateway.ui.components.AppCard
 import com.mihomo.gateway.ui.components.Metric
 import com.mihomo.gateway.ui.components.PullRefreshBox
+import com.mihomo.gateway.ui.components.RootResetEffect
 import com.mihomo.gateway.ui.components.SectionCard
 import com.mihomo.gateway.ui.components.TrafficChart
 import com.mihomo.gateway.ui.components.batteryOptimizationIgnored
 import com.mihomo.gateway.ui.components.notificationsEnabled
 import com.mihomo.gateway.ui.icons.GwIcon
-import com.mihomo.gateway.ui.overview.OverviewIssue
 import com.mihomo.gateway.ui.overview.OverviewIssueTarget
+import com.mihomo.gateway.ui.theme.AppRadius
 import com.mihomo.gateway.ui.theme.warningColor
 import kotlinx.coroutines.delay
-import kotlin.math.roundToInt
 
 @Composable
 fun OverviewScreen(
@@ -103,6 +91,8 @@ fun OverviewScreen(
     val downColor = MaterialTheme.colorScheme.primary
     var notificationsGranted by remember { mutableStateOf(notificationsEnabled(context)) }
     var batteryIgnored by remember { mutableStateOf(batteryOptimizationIgnored(context)) }
+    val scrollState = rememberScrollState()
+    RootResetEffect { scrollState.scrollTo(0) }
 
     // Tab 不可见或应用退到后台时暂停连接列表轮询，避免每 5 秒拉取大 JSON
     DisposableEffect(lifecycleOwner) {
@@ -156,18 +146,18 @@ fun OverviewScreen(
         listOf(Color(0xFF334155), Color(0xFF111827))
     }
 
-    PullRefreshBox(onRefresh = { vm.refresh() }) {
+    PullRefreshBox(onRefresh = { vm.refreshNow() }) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scrollState),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(AppRadius.hero))
                 .background(Brush.linearGradient(heroColors))
         ) {
             Box(
@@ -233,7 +223,7 @@ fun OverviewScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(AppRadius.control))
                         .background(Color.White.copy(alpha = 0.10f))
                         .clickable(onClick = onOpenNodes)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -293,7 +283,7 @@ fun OverviewScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(AppRadius.control))
                             .background(Color.White.copy(alpha = 0.10f))
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -303,7 +293,7 @@ fun OverviewScreen(
                             Box(
                                 Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(AppRadius.medium))
                                     .background(if (selected) Color.White else Color.Transparent)
                                     .clickable(enabled = !modeBusy) { vm.setRuntimeMode(wire) }
                                     .padding(vertical = 7.dp),
@@ -332,89 +322,36 @@ fun OverviewScreen(
             }
         }
 
-        if (appSettings.lastHealthAt > 0L && !appSettings.lastHealthHasGateway) {
-            val warn = warningColor()
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(warn.copy(alpha = 0.10f))
-                    .border(1.dp, warn.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
-                    .clickable(onClick = onOpenSettings)
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "网关未就绪",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        "未检测到 Wi‑Fi / 热点网关接口；开启热点后会自动重新应用规则",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    "设置",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = warn
-                )
-            }
+        val pendingItems = remember(
+            appSettings.lastHealthAt,
+            appSettings.lastHealthHasGateway,
+            notificationsGranted,
+            batteryIgnored,
+            appUpdate?.version,
+            issues
+        ) {
+            buildOverviewPendingItems(
+                healthWarning = appSettings.lastHealthAt > 0L && !appSettings.lastHealthHasGateway,
+                notificationsGranted = notificationsGranted,
+                batteryIgnored = batteryIgnored,
+                appUpdateVersion = appUpdate?.version,
+                issues = issues
+            )
         }
-
-        if (!notificationsGranted || !batteryIgnored) {
-            val issues = buildList {
-                if (!notificationsGranted) add("通知权限未开启")
-                if (!batteryIgnored) add("电池优化未加入白名单")
-            }.joinToString("、")
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.09f))
-                    .border(
-                        1.dp,
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        RoundedCornerShape(16.dp)
-                    )
-                    .clickable(onClick = onOpenSettings)
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "完成首次使用设置",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
-                    )
-                    Text(
-                        issues,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    "前往设置",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-
-        if (issues.isNotEmpty()) {
+        if (pendingItems.isNotEmpty()) {
             val warn = warningColor()
-            SectionCard(title = "问题中心") {
-                issues.forEachIndexed { index, issue ->
+            AppCard(title = "待处理事项") {
+                pendingItems.forEachIndexed { index, item ->
                     if (index > 0) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        )
                     }
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clickable {
-                                when (issue.target) {
+                                when (item.target) {
                                     OverviewIssueTarget.NODES -> onOpenNodes()
                                     OverviewIssueTarget.RULES -> onOpenRules()
                                     OverviewIssueTarget.SETTINGS -> onOpenSettings()
@@ -425,13 +362,13 @@ fun OverviewScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                issue.title,
+                                item.title,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
-                                color = warn
+                                color = if (item.emphasis) warn else MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                issue.detail,
+                                item.detail,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -440,47 +377,12 @@ fun OverviewScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "查看",
+                            item.actionLabel,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
-            }
-        }
-
-        appUpdate?.let { update ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.09f))
-                    .border(
-                        1.dp,
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        RoundedCornerShape(16.dp)
-                    )
-                    .clickable(onClick = onOpenSettings)
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "发现新版本 v${update.version}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
-                    )
-                    Text(
-                        "前往设置手动下载并安装",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    "查看",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
             }
         }
 
@@ -509,7 +411,7 @@ fun OverviewScreen(
                     Modifier
                         .fillMaxWidth()
                         .height(96.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(AppRadius.control))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
                     contentAlignment = Alignment.Center
                 ) {

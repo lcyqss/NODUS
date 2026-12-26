@@ -6,10 +6,15 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+
+/** 当前应用主题是否为深色，语义状态色必须由它驱动，而不是读取系统主题。 */
+val LocalAppDarkTheme = staticCompositionLocalOf { false }
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF4F46E5),
@@ -92,25 +97,27 @@ private val AppTypography = Typography(
 
 /** 语义状态色：在深色模式下使用更高亮度的变体，保证文字/图标对比度。 */
 @Composable
-fun successColor(): Color = if (isSystemInDarkTheme()) Color(0xFF4ADE80) else Color(0xFF16A34A)
+fun successColor(): Color = if (LocalAppDarkTheme.current) Color(0xFF4ADE80) else Color(0xFF16A34A)
 
 @Composable
-fun onSuccessColor(): Color = if (isSystemInDarkTheme()) Color(0xFF052E16) else Color.White
+fun onSuccessColor(): Color = if (LocalAppDarkTheme.current) Color(0xFF052E16) else Color.White
 
 @Composable
-fun warningColor(): Color = if (isSystemInDarkTheme()) Color(0xFFFB923C) else Color(0xFFEA580C)
+fun warningColor(): Color = if (LocalAppDarkTheme.current) Color(0xFFFB923C) else Color(0xFFEA580C)
 
 @Composable
-fun favoriteColor(): Color = if (isSystemInDarkTheme()) Color(0xFFFBBF24) else Color(0xFFF59E0B)
+fun favoriteColor(): Color = if (LocalAppDarkTheme.current) Color(0xFFFBBF24) else Color(0xFFF59E0B)
 
 @Composable
 fun GatewayTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
-        typography = AppTypography,
-        content = content
-    )
+    CompositionLocalProvider(LocalAppDarkTheme provides darkTheme) {
+        MaterialTheme(
+            colorScheme = if (darkTheme) DarkColors else LightColors,
+            typography = AppTypography,
+            content = content
+        )
+    }
 }

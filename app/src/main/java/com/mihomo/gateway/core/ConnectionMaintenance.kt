@@ -14,10 +14,9 @@ object ConnectionMaintenance {
     suspend fun runAutoClean() {
         val cfg = runCatching { AppContainer.settings.settings.first() }.getOrNull() ?: return
         if (!cfg.autoCleanIdle) return
-        val list = AppContainer.api.connections().getOrNull() ?: return
+        val list = AppContainer.connections.current().getOrNull() ?: return
         if (list.size <= cfg.autoCleanThreshold) return
-        val annotated = AppContainer.connectionActivity.annotate(list)
-        AppContainer.connectionActivity.autoCleanCandidates(annotated)
-            .forEach { AppContainer.api.closeConnection(it.id) }
+        AppContainer.connections.autoCleanCandidates(list)
+            .forEach { AppContainer.connections.close(it.id) }
     }
 }

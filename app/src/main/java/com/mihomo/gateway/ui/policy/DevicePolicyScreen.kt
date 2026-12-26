@@ -1,12 +1,10 @@
 package com.mihomo.gateway.ui.policy
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,7 +35,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,25 +44,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.mihomo.gateway.data.catalog.DeviceTarget
-import com.mihomo.gateway.data.catalog.NodeInfo
 import com.mihomo.gateway.data.policy.PolicyRuntime
 import com.mihomo.gateway.data.tags.TagExprParser
-import com.mihomo.gateway.model.ConditionTemplate
 import com.mihomo.gateway.model.DevicePolicy
 import com.mihomo.gateway.model.DeviceRoutingMode
 import com.mihomo.gateway.model.DeviceSelector
 import com.mihomo.gateway.model.NodeTag
-import com.mihomo.gateway.model.TagExpr
+import com.mihomo.gateway.ui.components.AppCard
 import com.mihomo.gateway.ui.components.BottomMessage
 import com.mihomo.gateway.ui.components.branchStatusSummary
 import com.mihomo.gateway.ui.components.dismissMessageOnAnyTouch
 import com.mihomo.gateway.ui.components.PolicyCard as SharedPolicyCard
-import com.mihomo.gateway.ui.components.PolicyCountChip
+import com.mihomo.gateway.ui.components.PolicySummaryHeader
 import com.mihomo.gateway.ui.icons.GwIcon
-import kotlinx.coroutines.delay
 import java.util.UUID
 
 /**
@@ -79,57 +70,16 @@ fun DevicePolicyScreen(
 ) {
     val policies by vm.policies.collectAsState()
     val runtime by vm.runtime.collectAsState()
+    val activeNodes by vm.activeNodes.collectAsState()
     val devices by vm.devices.collectAsState()
     val tags by vm.tags.collectAsState()
     val templates by vm.templates.collectAsState()
-    val intervalSec by vm.intervalSec.collectAsState()
-    val ipIntervalSec by vm.ipIntervalSec.collectAsState()
     val busy by vm.busy.collectAsState()
     val message by vm.message.collectAsState()
 
     var editing by remember { mutableStateOf<DevicePolicy?>(null) }
-    var showTags by rememberSaveable { mutableStateOf(false) }
-    var showTemplates by rememberSaveable { mutableStateOf(false) }
-    var showBackup by rememberSaveable { mutableStateOf(false) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vm.refresh() }
-    // 嵌套页面优先响应返回：设置 → 标签/模板 → 返回设置 → 返回列表
-    BackHandler(enabled = showTags) { showTags = false }
-    BackHandler(enabled = !showTags && showTemplates) { showTemplates = false }
-    BackHandler(enabled = !showTags && !showTemplates && showSettings) { showSettings = false }
-
-    if (showTags) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .dismissMessageOnAnyTouch { vm.clearMessage() }
-        ) {
-            NodeTagManagerScreen(onBack = { showTags = false }, vm = vm)
-            BottomMessage(
-                message = message,
-                onDismiss = vm::clearMessage,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
-            )
-        }
-        return
-    }
-
-    if (showTemplates) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .dismissMessageOnAnyTouch { vm.clearMessage() }
-        ) {
-            ConditionTemplateScreen(onBack = { showTemplates = false }, vm = vm)
-            BottomMessage(
-                message = message,
-                onDismiss = vm::clearMessage,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
-            )
-        }
-        return
-    }
 
     editing?.let { draft ->
         Box(
@@ -168,38 +118,8 @@ fun DevicePolicyScreen(
         return
     }
 
-    if (showSettings) {
-        DevicePolicySettingsScreen(
-            tags = tags,
-            templateCount = templates.size,
-            intervalSec = intervalSec,
-            ipIntervalSec = ipIntervalSec,
-            onBack = { showSettings = false },
-            onTags = { showTags = true },
-            onTemplates = { showTemplates = true },
-            onInterval = { vm.setInterval(it) },
-            onIpInterval = { vm.setIpInterval(it) },
-            onBackup = {
-                showBackup = true
-                vm.exportBackup()
-            }
-        )
-        if (showBackup) {
-            BackupDialog(vm = vm, onDismiss = { showBackup = false })
-        }
-        return
-    }
-
     val runtimeById = runtime.associateBy { it.policy.id }
     val headerActions: @Composable () -> Unit = {
-        IconButton(onClick = { showSettings = true }) {
-            GwIcon(
-                GwIcon.Settings,
-                Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                contentDescription = "策略设置"
-            )
-        }
         if (busy) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         } else {
@@ -241,24 +161,12 @@ fun DevicePolicyScreen(
             .fillMaxSize()
             .padding(0.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PolicyCountChip("${policies.size} 条策略")
-                        PolicyCountChip("${policies.count { it.enabled }} 条启用", highlighted = true)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "按设备 MAC 选择节点标签",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            headerActions()
-        }
+        PolicySummaryHeader(
+            totalLabel = "${policies.size} 条策略",
+            enabledLabel = "${policies.count { it.enabled }} 条启用",
+            subtitle = "按设备 MAC 选择节点标签",
+            trailing = headerActions
+        )
 
         Spacer(Modifier.height(8.dp))
 
@@ -273,28 +181,23 @@ fun DevicePolicyScreen(
         }
 
         if (policies.isEmpty()) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("还没有设备策略", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Text(
-                    "给局域网设备指定优先使用的节点标签，条件不满足时自动回落。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Button(onClick = {
-                    editing = DevicePolicy(
-                        id = UUID.randomUUID().toString(),
-                        mac = "",
-                        label = ""
+            AppCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("还没有设备策略", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "给局域网设备指定优先使用的节点标签，条件不满足时自动回落。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }) {
-                    Text("新增设备策略")
+                    Button(onClick = {
+                        editing = DevicePolicy(
+                            id = UUID.randomUUID().toString(),
+                            mac = "",
+                            label = ""
+                        )
+                    }) {
+                        Text("新增设备策略")
+                    }
                 }
             }
         } else {
@@ -308,6 +211,7 @@ fun DevicePolicyScreen(
                     DevicePolicyCard(
                         policy = policy,
                         runtime = runtimeById[policy.id],
+                        activeNode = activeNodes[policy.id],
                         tags = tags,
                         duplicate = (macCounts[policy.mac.lowercase()] ?: 0) > 1,
                         onToggle = { enabled -> vm.save(policy.copy(enabled = enabled)) },
@@ -323,15 +227,10 @@ fun DevicePolicyScreen(
         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)
     )
     }
-
-    if (showBackup) {
-        BackupDialog(vm = vm, onDismiss = { showBackup = false })
-    }
 }
 
-
 @Composable
-private fun BackupDialog(vm: DevicePolicyViewModel, onDismiss: () -> Unit) {
+internal fun BackupDialog(vm: DevicePolicyViewModel, onDismiss: () -> Unit) {
     val backupJson by vm.backupJson.collectAsState()
     val message by vm.backupMessage.collectAsState()
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -517,6 +416,7 @@ private fun TinySwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 private fun DevicePolicyCard(
     policy: DevicePolicy,
     runtime: PolicyRuntime?,
+    activeNode: String?,
     tags: List<NodeTag>,
     duplicate: Boolean,
     onToggle: (Boolean) -> Unit,
@@ -539,6 +439,7 @@ private fun DevicePolicyCard(
         title = policy.label.ifBlank { policy.mac.ifBlank { "未选择设备" } },
         subtitle = selectorText(policy.primary, tags) + " → " + selectorText(policy.fallback, tags),
         detail = detail,
+        footnote = activeNode?.takeIf { policy.enabled }?.let { "当前出口：$it" },
         enabled = policy.enabled,
         onToggle = onToggle,
         onClick = onClick,

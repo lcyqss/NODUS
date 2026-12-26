@@ -24,6 +24,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mihomo.gateway.ui.theme.AppRadius
+import kotlinx.coroutines.delay
 
 /**
  * 轻量底部提示：半透明、紧凑、无操作时常驻，发生下一次触摸时淡出。
@@ -36,7 +38,11 @@ fun BottomMessage(
 ) {
     var lastMessage by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(message) {
-        if (message != null) lastMessage = message
+        if (message != null) {
+            lastMessage = message
+            delay(4_000)
+            onDismiss()
+        }
     }
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
@@ -49,7 +55,7 @@ fun BottomMessage(
                 modifier = Modifier
                     .widthIn(max = 420.dp)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(AppRadius.card),
                 color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f)
             ) {
                 Text(

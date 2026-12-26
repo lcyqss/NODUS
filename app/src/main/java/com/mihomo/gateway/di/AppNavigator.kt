@@ -27,6 +27,12 @@ class AppNavigator {
         _tab.value = index
     }
 
+    /** 切到目标 Tab 的根页：同时通知该 Tab 关闭二级页面/弹层/筛选搜索等临时状态。 */
+    fun selectTabRoot(index: Int) {
+        _tab.value = index
+        _popToRootTick.value += 1
+    }
+
     fun requestPopToRoot() {
         _popToRootTick.value += 1
     }
@@ -34,6 +40,7 @@ class AppNavigator {
     fun openProxyNode(name: String) {
         _proxyNode.value = name
         _tab.value = 1
+        _popToRootTick.value += 1
     }
 
     fun consumeProxyNode() {
@@ -44,6 +51,7 @@ class AppNavigator {
     fun openRulesSection(section: Int) {
         _rulesSection.value = section
         _tab.value = 2
+        _popToRootTick.value += 1
     }
 
     fun consumeRulesSection() {

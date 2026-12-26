@@ -1,6 +1,7 @@
 package com.mihomo.gateway.data.config
 
 import com.mihomo.gateway.data.catalog.NodePool
+import com.mihomo.gateway.model.ProxyNames
 import org.yaml.snakeyaml.DumperOptions
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
@@ -30,6 +31,7 @@ object ConfigDocument {
         val yaml = newYaml(options)
         val root = loadRoot(yaml, clean)
 
+        stripInfoProxyNodes(root)
         val baseProxyNames = mergeProxies(root, extraProxies, removeProxyNames)
         augmentOrdinaryGroups(root, poolAliasNames, baseProxyNames)
         mergeGroups(root, sections)
@@ -87,6 +89,35 @@ object ConfigDocument {
             addImplicitResolver(Tag.NULL, NULL, "~nN\u0000", 10)
             addImplicitResolver(Tag.NULL, EMPTY, null, 10)
             addImplicitResolver(Tag.YAML, YAML, "!&*", 10)
+        }
+    }
+
+    /**
+     * 移除模板订阅自带的信息提示节点（剩余流量/套餐到期等），并同步从所有策略组里剔除引用，
+     * 避免它们被 URLTest/Fallback 当成真实代理选中。
+     */
+    private fun stripInfoProxyNodes(root: MutableMap<String, Any?>) {
+        val proxies = root["proxies"] as? MutableList<Any?> ?: return
+        val removed = mutableSetOf<String>()
+        proxies.removeAll { item ->
+            val name = nameOf(item).orEmpty()
+            if (name.isNotBlank() && ProxyNames.isInfoNode(name)) {
+                removed += name
+                true
+            } else {
+                false
+            }
+        }
+        if (proxies.isEmpty()) root.remove("proxies") else root["proxies"] = proxies
+        if (removed.isEmpty()) return
+
+        val groups = root["proxy-groups"] as? List<*> ?: return
+        groups.forEach { raw ->
+            @Suppress("UNCHECKED_CAST")
+            val group = raw as? MutableMap<String, Any?> ?: return@forEach
+            val members = group["proxies"] as? List<*> ?: return@forEach
+            val filtered = members.filterNot { it?.toString() in removed }
+            if (filtered.size != members.size) group["proxies"] = filtered
         }
     }
 
