@@ -147,20 +147,32 @@ NODUS 把“回落”做成多层能力，而不是只依赖 mihomo 的单一策
 
 ## 界面预览
 
-> 以下截图来自 Paparazzi 视觉回归测试，示例数据已脱敏；覆盖浅色 / 深色主题。
+> 以下截图来自 Android 测试手机实拍，覆盖浅色 / 深色主题；节点、订阅、域名、设备与连接等隐私信息均已打码处理。
 
 <table>
   <tr>
-    <td align="center" width="50%"><img src="docs/screenshots/overview.png" width="340" alt="首页"><br><sub>首页：运行状态、当前节点、实时流量与待处理事项</sub></td>
-    <td align="center" width="50%"><img src="docs/screenshots/proxies.png" width="340" alt="节点"><br><sub>节点：代理 / 订阅分段、当前组摘要、节点列表</sub></td>
+    <td align="center" width="50%"><img src="docs/screenshots/overview.png" width="320" alt="首页"><br><sub>首页：运行状态、当前节点、实时流量与快捷模式</sub></td>
+    <td align="center" width="50%"><img src="docs/screenshots/overview-dark.png" width="320" alt="深色主题"><br><sub>深色主题：完整浅色 / 深色主题适配</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/rules.png" width="340" alt="规则"><br><sub>规则：摘要统计、拖拽排序、启停与更多操作</sub></td>
-    <td align="center"><img src="docs/screenshots/connections.png" width="340" alt="连接"><br><sub>连接：计数、筛选、搜索与连接详情</sub></td>
+    <td align="center"><img src="docs/screenshots/proxies.png" width="320" alt="节点代理"><br><sub>节点 · 代理：模板策略组、子组展开、节点延迟与收藏</sub></td>
+    <td align="center"><img src="docs/screenshots/subscriptions.png" width="320" alt="节点订阅"><br><sub>节点 · 订阅：规则模板、模板故障切换与节点源管理</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/settings.png" width="340" alt="设置"><br><sub>设置：运行 / 应用 / 诊断三段与搜索</sub></td>
-    <td align="center"><img src="docs/screenshots/overview-dark.png" width="340" alt="深色主题"><br><sub>深色主题：完整浅色 / 深色主题适配</sub></td>
+    <td align="center"><img src="docs/screenshots/rules.png" width="320" alt="分流规则"><br><sub>分流 · 规则：摘要统计、规则启停与命中测试入口</sub></td>
+    <td align="center"><img src="docs/screenshots/device-policy.png" width="320" alt="设备策略"><br><sub>分流 · 设备策略：按 MAC 管理的设备策略卡片与启用状态</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/domain-policy.png" width="320" alt="域名策略"><br><sub>分流 · 域名策略：按域名匹配的策略列表与启用状态</sub></td>
+    <td align="center"><img src="docs/screenshots/connections.png" width="320" alt="连接"><br><sub>连接：连接计数、列表 / 拓扑视图切换、筛选与搜索</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/settings.png" width="320" alt="设置运行"><br><sub>设置 · 运行：地址族、运行模式、IPv6 与 UDP/QUIC 选项</sub></td>
+    <td align="center"><img src="docs/screenshots/settings-app.png" width="320" alt="设置应用"><br><sub>设置 · 应用：权限、备份配置、导出与恢复</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/settings-diagnostics.png" width="320" alt="设置诊断"><br><sub>设置 · 诊断：日志、内核快照、运行健康与维护</sub></td>
+    <td align="center"></td>
   </tr>
 </table>
 
