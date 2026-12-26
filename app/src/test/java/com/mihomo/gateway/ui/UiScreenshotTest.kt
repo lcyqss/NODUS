@@ -491,7 +491,8 @@ class UiScreenshotTest {
                 onQuickRule = { _, _ -> },
                 onOpenDevicePolicy = {},
                 onMakeDeviceDirect = {},
-                nodeLabel = { it }
+                nodeLabel = { it },
+                nowMillis = 1_700_000_125_000L
             )
         }
     }

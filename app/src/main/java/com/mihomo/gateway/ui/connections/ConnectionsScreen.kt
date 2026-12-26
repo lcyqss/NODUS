@@ -681,7 +681,8 @@ internal fun ConnectionRow(
     onMakeDeviceDirect: (String) -> Unit,
     isDirectDevice: Boolean = false,
     nodeLabel: (String) -> String = { it },
-    onCancelDirect: (String) -> Unit = {}
+    onCancelDirect: (String) -> Unit = {},
+    nowMillis: Long = System.currentTimeMillis()
 ) {
     com.mihomo.gateway.ui.components.AppCard(
         modifier = Modifier
@@ -750,7 +751,7 @@ internal fun ConnectionRow(
                 if (conn.rulePayload.isNotBlank()) append(": ${conn.rulePayload}")
             })
             KeyValue("链路", conn.chains.joinToString(" → ") { nodeLabel(it) }.ifBlank { "-" })
-            KeyValue("已持续", formatDuration(System.currentTimeMillis() - conn.start))
+            KeyValue("已持续", formatDuration((nowMillis - conn.start).coerceAtLeast(0L)))
             if (conn.host.isNotBlank() || isValidMac(mac)) {
                 Spacer(Modifier.height(2.dp))
                 Row(
