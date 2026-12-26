@@ -440,7 +440,7 @@ class UiScreenshotTest {
                 Column(Modifier.weight(1f)) {
                     Text("12 条连接", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "↑1.2 MB  ↓5.4 MB",
+                        "上传 1.2 MB   下载 5.4 MB",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

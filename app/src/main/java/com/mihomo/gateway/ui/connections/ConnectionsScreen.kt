@@ -186,7 +186,7 @@ fun ConnectionsScreen(vm: ConnectionsViewModel = viewModel()) {
                     maxLines = 1
                 )
                 Text(
-                    "↑${formatBytes(data.sumOf { it.upload })}  ↓${formatBytes(data.sumOf { it.download })}",
+                    "上传 ${formatBytes(data.sumOf { it.upload })}   下载 ${formatBytes(data.sumOf { it.download })}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -706,7 +706,7 @@ internal fun ConnectionRow(
                         append(conn.policySource.ifBlank { "普通设备" })
                         append(" · ").append(conn.network)
                         append(" · ").append(conn.rule.ifBlank { "-" })
-                        append(" · ").append(conn.chains.joinToString(" → ") { nodeLabel(it) })
+                        append(" · ").append(conn.chains.joinToString(" › ") { nodeLabel(it) })
                         if (conn.inactive) append(" · 空闲 ").append(formatIdle(conn.idleSeconds))
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -714,9 +714,8 @@ internal fun ConnectionRow(
                     maxLines = 1
                 )
                 Text(
-                    "↑ ${formatBytes(conn.upload)}   ↓ ${formatBytes(conn.download)}",
+                    "上传 ${formatBytes(conn.upload)}   下载 ${formatBytes(conn.download)}",
                     style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -728,9 +727,10 @@ internal fun ConnectionRow(
                     .clickable(onClickLabel = "关闭连接", onClick = onClose),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "✕",
-                    color = MaterialTheme.colorScheme.error
+                GwIcon(
+                    GwIcon.Close,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.error
                 )
             }
         }
@@ -750,7 +750,7 @@ internal fun ConnectionRow(
                 append(conn.rule.ifBlank { "-" })
                 if (conn.rulePayload.isNotBlank()) append(": ${conn.rulePayload}")
             })
-            KeyValue("链路", conn.chains.joinToString(" → ") { nodeLabel(it) }.ifBlank { "-" })
+            KeyValue("链路", conn.chains.joinToString(" › ") { nodeLabel(it) }.ifBlank { "-" })
             KeyValue("已持续", formatDuration((nowMillis - conn.start).coerceAtLeast(0L)))
             if (conn.host.isNotBlank() || isValidMac(mac)) {
                 Spacer(Modifier.height(2.dp))
