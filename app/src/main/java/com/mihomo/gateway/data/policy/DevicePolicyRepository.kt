@@ -208,7 +208,9 @@ class DevicePolicyRepositoryImpl(
         val signature = branchSignature(policy)
         val branchId = BranchIds.device(policy.id)
         val existing = branchStore.get(branchId)
-        if (existing != null && existing.signature == signature) {
+        if (existing != null && existing.signature == signature &&
+            (existing.primary.isNotEmpty() || existing.fallback.isNotEmpty())
+        ) {
             return existing.primary.map { it.toNodeInfo() } to existing.fallback.map { it.toNodeInfo() }
         }
         val primary = matchBranchNodes(allNodes, allTags, policy.primary)

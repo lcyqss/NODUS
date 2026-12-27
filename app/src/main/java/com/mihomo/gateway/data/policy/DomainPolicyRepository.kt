@@ -199,7 +199,9 @@ class DomainPolicyRepository(
                 val signature = branchSignature(policy)
                 val branchId = BranchIds.domain(policy.id)
                 val existing = branchStore.get(branchId)
-                if (existing != null && existing.signature == signature) {
+                if (existing != null && existing.signature == signature &&
+                    (existing.primary.isNotEmpty() || existing.fallback.isNotEmpty())
+                ) {
                     return ResolvedDomainTarget(
                         policy,
                         policy.groupName,

@@ -387,7 +387,7 @@ class UiScreenshotTest {
             )
             Spacer(Modifier.height(24.dp))
             AboutSection(
-                versionName = "2.64.1",
+                versionName = "2.64.2",
                 appUpdate = null,
                 appUpdateChecking = false,
                 appUpdateError = null,

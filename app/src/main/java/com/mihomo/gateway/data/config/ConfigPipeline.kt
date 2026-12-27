@@ -42,7 +42,11 @@ class ConfigPipeline(
     ): Result<CompiledConfig> {
         return try {
             val pool = nodeCatalog.snapshot()
-            branchSnapshots.migrateTemplateAliases(pool.legacyAliases, pool.definitions)
+            branchSnapshots.migrateTemplateAliases(
+                aliases = pool.legacyAliases,
+                currentDefinitions = pool.definitions,
+                currentAliasesByKey = pool.nodes.associate { it.key to it.name }
+            )
             val ruleLines = PolicyRuleCompiler.lines(
                 rules.rules.value.map { it.toPolicyRule().withCanonicalTarget(pool.legacyAliases) }
             )

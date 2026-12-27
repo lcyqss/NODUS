@@ -290,7 +290,7 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
 .\gradlew.bat :app:recordPaparazziDebug   # 更新基准图（app/src/test/snapshots/images）
 ```
 
-- 当前包含 **227 项 JVM 测试**（含 Paparazzi 页面级截图：首页卡片与提示卡、设置三分段、策略摘要/卡片、节点代理/订阅分段、连接页、拓扑图、域名策略编辑页、订阅卡片、规则列表浅色 / 深色主题）
+- 当前包含 **230 项 JVM 测试**（含 Paparazzi 页面级截图：首页卡片与提示卡、设置三分段、策略摘要/卡片、节点代理/订阅分段、连接页、拓扑图、域名策略编辑页、订阅卡片、规则列表浅色 / 深色主题）
 - GitHub Actions 在 Release 前运行 `testDebugUnitTest`、`verifyPaparazziDebug` 与 `assembleRelease`
 - `keystore/`、`local.properties` 与内核二进制不会提交到仓库
 
@@ -353,10 +353,11 @@ app/src/main/java/com/mihomo/gateway/
 
 ## 版本记录
 
-当前源码版本：**v2.64.1**（versionCode 271）。历史版本见 [Releases](https://github.com/lcyqss/NODUS/releases)。
+当前源码版本：**v2.64.2**（versionCode 272）。历史版本见 [Releases](https://github.com/lcyqss/NODUS/releases)。
 
 | 版本 | 主要内容 |
 |---|---|
+| v2.64.2 | 修复枝干快照别名映射与缺失定义恢复：旧模板/多订阅快照按稳定节点 key 对齐当前规范别名，定义变化仍冻结旧定义；无法解析的悬空节点自动剔除，解决订阅更新“配置校验失败，已回滚” |
 | v2.64.1 | 健康检查历史与「未就绪 / 异常」语义；多订阅节点池与模板订阅架构；设备/域名策略枝干快照、定向刷新与冷却；Provider 级缓存 / 条件请求 / 并发刷新；规则命中测试与重复规则明细；连接策略来源；备份恢复摘要与缺失缓存恢复；诊断包与稳定性修复 |
 | v2.64.0 | UI 全面重构与深色主题；首页快捷模式、设置搜索、连接拓扑与设备历史、通知/电池优化引导、内核存活看护、日志与诊断包、更新历史 |
 | v2.63.x | TPROXY fwmark 兼容、QUIC/UDP 策略、停止清理、备份恢复修复、应用内更新与发布流水线 |

@@ -32,40 +32,82 @@ data class BranchNode(
 /** 策略分支的已应用节点快照与刷新状态。 */
 internal data class BranchAliasMigration(
     val snapshots: List<BranchSnapshot>,
-    val migrated: Int
+    val definitions: Map<String, Map<String, Any?>>,
+    val migrated: Int,
+    val changed: Boolean
 )
 
 /**
- * 将旧模板别名且定义未变化的枝干节点迁移到当前规范节点名；
- * 定义已经变化的旧节点保留原别名与冻结定义，保证旧策略继续可用。
+ * 模板别名迁移与快照自愈：
+ * - 别名变化且旧定义指纹未变：迁移到新别名并保留旧定义；
+ * - 别名变化且旧定义已变化：保留旧别名与旧定义，避免策略跳到新节点；
+ * - 旧定义缺失但当前节点池仍存在同一 key：对齐到当前规范别名并补齐定义；
+ * - 已不存在且无冻结定义的节点：从快照剔除，避免编译出悬空代理引用。
  */
 internal fun migrateBranchSnapshotAliases(
     snapshots: List<BranchSnapshot>,
     aliases: Map<String, String>,
     currentDefinitions: Map<String, Map<String, Any?>>,
-    storedDefinitions: Map<String, Map<String, Any?>>
+    storedDefinitions: Map<String, Map<String, Any?>>,
+    currentAliasesByKey: Map<String, String> = emptyMap()
 ): BranchAliasMigration {
-    if (aliases.isEmpty()) return BranchAliasMigration(snapshots, 0)
+    val definitions = LinkedHashMap<String, Map<String, Any?>>(storedDefinitions)
     var migrated = 0
-    fun migrateNode(node: BranchNode): BranchNode {
-        val canonical = aliases[node.alias] ?: return node
-        val stored = storedDefinitions[node.alias] ?: return node
-        val current = currentDefinitions[canonical] ?: return node
-        val storedType = stored["type"]?.toString().orEmpty().ifBlank { node.type }
-        val currentType = current["type"]?.toString().orEmpty().ifBlank { node.type }
-        val same = NodePool.definitionFingerprint(storedType, stored) ==
-            NodePool.definitionFingerprint(currentType, current)
-        if (!same) return node
-        migrated++
-        return node.copy(alias = canonical)
+
+    fun fingerprint(type: String, definition: Map<String, Any?>): String =
+        NodePool.definitionFingerprint(
+            definition["type"]?.toString().orEmpty().ifBlank { type },
+            definition
+        )
+
+    fun migrateNode(node: BranchNode): BranchNode? {
+        val stored = definitions[node.alias] ?: node.definition
+        val targetAlias = aliases[node.alias] ?: currentAliasesByKey[node.key]
+        val current = targetAlias?.let { currentDefinitions[it] }
+        if (targetAlias != null && targetAlias != node.alias) {
+            when {
+                stored != null && current != null &&
+                    fingerprint(node.type, stored) == fingerprint(node.type, current) -> {
+                    migrated++
+                    definitions.putIfAbsent(targetAlias, stored)
+                    return node.copy(alias = targetAlias)
+                }
+                stored == null && current != null -> {
+                    // 旧定义已经丢失，但当前节点池仍能按稳定 key 找到它：修复为规范别名
+                    migrated++
+                    definitions[targetAlias] = current
+                    return node.copy(alias = targetAlias)
+                }
+                stored != null -> {
+                    // 定义已变化（或目标暂不可用）：冻结旧别名与旧定义，保持策略不跳变
+                    definitions[node.alias] = stored
+                    return node
+                }
+                else -> return null
+            }
+        }
+        if (stored != null) {
+            definitions[node.alias] = stored
+            return node
+        }
+        val direct = currentDefinitions[node.alias]
+        if (direct != null) {
+            definitions[node.alias] = direct
+            return node
+        }
+        return null
     }
+
     val next = snapshots.map { snapshot ->
         snapshot.copy(
-            primary = snapshot.primary.map(::migrateNode),
-            fallback = snapshot.fallback.map(::migrateNode)
+            primary = snapshot.primary.mapNotNull(::migrateNode),
+            fallback = snapshot.fallback.mapNotNull(::migrateNode)
         )
     }
-    return BranchAliasMigration(next, migrated)
+    val referenced = next.flatMap { it.nodes }.map { it.alias }.toSet()
+    val retained = definitions.filterKeys { it in referenced }
+    val changed = next != snapshots || retained != storedDefinitions
+    return BranchAliasMigration(next, retained, migrated, changed)
 }
 
 data class BranchSnapshot(
@@ -354,21 +396,25 @@ class BranchSnapshotStore(context: Context) {
         }
     }
 
-    /** 将定义未变化的旧模板别名枝干节点迁移到规范名，避免继续注入重复节点定义。 */
+    /** 将定义未变化的旧模板别名枝干节点迁移到规范名，并修复缺失定义/悬空节点。 */
     @Synchronized
     fun migrateTemplateAliases(
         aliases: Map<String, String>,
-        currentDefinitions: Map<String, Map<String, Any?>>
+        currentDefinitions: Map<String, Map<String, Any?>>,
+        currentAliasesByKey: Map<String, String> = emptyMap()
     ): Int {
-        if (aliases.isEmpty()) return 0
         val list = loadLocked()
         val migration = migrateBranchSnapshotAliases(
             snapshots = list,
             aliases = aliases,
             currentDefinitions = currentDefinitions,
-            storedDefinitions = loadDefinitionsLocked()
+            storedDefinitions = loadDefinitionsLocked(),
+            currentAliasesByKey = currentAliasesByKey
         )
-        if (migration.migrated > 0) writeLocked(migration.snapshots)
+        if (migration.changed) {
+            definitionsCache = migration.definitions.toMutableMap()
+            writeLocked(migration.snapshots)
+        }
         return migration.migrated
     }
 
